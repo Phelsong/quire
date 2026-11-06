@@ -449,6 +449,19 @@ struct AudioPipe:
             argv.append("-headers")
             argv.append(header_blob)
 
+        # HTTP resilience for streaming sources. Long-lived streams
+        if not self.is_local:
+            argv.append("-reconnect")
+            argv.append("1")
+            argv.append("-reconnect_streamed")
+            argv.append("1")
+            argv.append("-reconnect_on_network_error")
+            argv.append("1")
+            argv.append("-reconnect_delay_max")
+            argv.append("5")
+            argv.append("-rw_timeout")
+            argv.append("15000000")
+
         # Seek before input lets ffmpeg skip decode of earlier frames.
         if seek_s > 0.0:
             argv.append("-ss")
@@ -480,11 +493,14 @@ struct AudioPipe:
         """Launch ffmpeg via posix_spawnp (native argv) with its stdout
         wired to a pipe non-blocking read end."""
         var argv = self._build_argv(seek_s, speed)
-        # DEBUG: dump the raw argv from the child's perspective
-        var dbg = String()
-        for i in range(len(argv)):
-            dbg += "[" + argv[i] + "]"
-        print("ARGV:", dbg)
+        # DEBUG: dump the raw argv from the child's perspective — only when
+        # QUIRE_DEBUG is set, since stream URLs contain the Plex token.
+        var dbg_env = getenv("QUIRE_DEBUG")
+        if dbg_env.byte_length() > 0:
+            var dbg = String()
+            for i in range(len(argv)):
+                dbg += "[" + argv[i] + "]"
+            print("ARGV:", dbg)
 
         # pipe(): raw fds we own (stdlib Pipe closes both in __deinit__,
         # which would detach our read end when this function returns).

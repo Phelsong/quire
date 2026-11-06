@@ -133,6 +133,15 @@ comptime OVERLAY_INFO = 3
 # Seconds skipped by the right-rail double-chevron buttons.
 comptime SKIP_SECONDS = 30.0
 
+# Mid-stream reconnect budget: how many times a dropped stream (Plex proxy
+# cutting a long-lived connection) may be respawned at the current position
+# before the failure is surfaced to the user. Reset on every user action.
+comptime MAX_STREAM_RECOVERIES = 3
+
+# How close to the book's duration an EOF is considered a real end rather
+# than a dropped connection (seek granularity + atempo drift safety).
+comptime REAL_END_SLACK_S = 5.0
+
 # Chapter drawer metrics (design px) — shared by draw() and handle_scroll()
 # so the-scroll clamp matches the painted geometry exactly.
 comptime DRAWER_W = 520.0
@@ -193,6 +202,10 @@ struct PlayerScreen:
     # advance normalized playback time independent of speed (atempo already
     # changed the audio rate; frames_fed / sample_rate is wall-clock time).
     var frames_fed_since_restart: Int
+    # Consecutive auto-recoveries since the last user-initiated (re)start.
+    # A dropped Plex connection ends ffmpeg's stdout early; we respawn at
+    # the current position a bounded number of times before failing loud.
+    var stream_recoveries: Int
 
     # Play queue tracking for Plex progress reporting
     var play_queue_id: Int
@@ -266,6 +279,7 @@ struct PlayerScreen:
         self.stream_source = ""
         self.stream_is_local = False
         self.frames_fed_since_restart = 0
+        self.stream_recoveries = 0
 
         self.play_queue_id = 0
         self.play_queue_items = Dict[String, Int]()
@@ -742,6 +756,7 @@ struct PlayerScreen:
 
         self.audio_backend.set_volume(self.volume)
         self.frames_fed_since_restart = 0
+        self.stream_recoveries = 0
         return True
 
     def _restart_stream_at(mut self, seek_s: Float64) raises -> Bool:
@@ -1153,6 +1168,7 @@ struct PlayerScreen:
             self.tracks[i].view_offset_ms = 0
 
         # If the user was listening, restart the stream at 0:00.
+        self.stream_recoveries = 0
         if was_playing and self.has_stream:
             var ok = self._restart_stream_at(0.0)
             if ok:
@@ -1203,6 +1219,9 @@ struct PlayerScreen:
         spawn ffmpeg at the current position."""
         if not self.has_stream or not self.pipe_loaded:
             return
+        # A user-initiated seek is a fresh connection — the recovery budget
+        # for the previous one no longer applies.
+        self.stream_recoveries = 0
         var was_playing = self.is_playing
         if was_playing:
             self.audio_backend.pause()
@@ -1270,6 +1289,7 @@ struct PlayerScreen:
         # Restart the ffmpeg pipe at the current position with the new speed.
         # atempo requires a fresh process. Latency ~100-300ms (acceptable).
         if self.has_stream and self.pipe_loaded:
+            self.stream_recoveries = 0  # user-initiated speed restart
             var was_playing = self.is_playing
             if was_playing:
                 self.audio_backend.pause()
@@ -1321,24 +1341,69 @@ struct PlayerScreen:
                         Float64(chunk.frame_count) / 44100.0
                     )
 
-        # End-of-stream: ffmpeg exited and the pipe hit EOF.
+        # End-of-stream: ffmpeg exited and the pipe hit EOF. Distinguish a
+        # real end (decoded up to the book's duration) from a dropped
+        # connection (TLS/proxy cut mid-file — ffmpeg dies with "Stream
+        # ends prematurely"). The latter must NOT be reported as finished;
+        # respawn at the current position a bounded number of times.
         if self.pipe.reached_end() and not self.progress_dragging:
-            if self.frames_fed_since_restart > 0:
-                # Real end of audio: snap to the book's end and mark watched.
+            var real_end = (
+                self.duration <= 0.0
+                or self.current_time >= self.duration - REAL_END_SLACK_S
+            )
+            if real_end:
+                if self.frames_fed_since_restart > 0:
+                    # Real end of audio: snap to the book's end and mark
+                    # watched.
+                    self.is_playing = False
+                    self.stream_recoveries = 0
+                    self.current_time = self.duration
+                    self._mark_track_watched()
+                else:
+                    # ffmpeg exited without producing ANY audio (seek past
+                    # EOF, dead URL, bad container). Treating that as
+                    # "finished" is how a book got permanently stuck at
+                    # the end. Fail loud: keep the position, stop, and
+                    # surface the error.
+                    self.is_playing = False
+                    self.has_stream = False
+                    print(
+                        "[player] stream ended with no audio at "
+                        + String(self.current_time)
+                        + "s — source likely bad; not marking watched"
+                    )
+            elif self.stream_recoveries < MAX_STREAM_RECOVERIES:
+                self.stream_recoveries += 1
+                var was_playing = self.is_playing
                 self.is_playing = False
-                self.current_time = self.duration
-                self._mark_track_watched()
+                print(
+                    "[player] stream dropped at "
+                    + String(self.current_time)
+                    + "s of "
+                    + String(self.duration)
+                    + "s — reconnecting ("
+                    + String(self.stream_recoveries)
+                    + "/"
+                    + String(MAX_STREAM_RECOVERIES)
+                    + ")"
+                )
+                var ok = self._restart_stream_at(self.current_time)
+                if was_playing and ok:
+                    self.audio_backend.play()
+                    self.is_playing = True
+                elif not ok:
+                    self.has_stream = False
             else:
-                # ffmpeg exited without producing ANY audio (seek past EOF,
-                # dead URL, bad container). Treating that as "finished" is
-                # how a book got permanently stuck at the end. Fail loud:
-                # keep the position, stop, and surface the error.
+                # Reconnect budget exhausted — fail loud, keep position.
                 self.is_playing = False
                 self.has_stream = False
+                self.stream_recoveries = 0
                 print(
-                    "[player] stream ended with no audio at "
+                    "[player] stream dropped at "
                     + String(self.current_time)
-                    + "s — source likely bad; not marking watched"
+                    + "s of "
+                    + String(self.duration)
+                    + "s — reconnect budget exhausted"
                 )
 
         self._update_current_chapter()
