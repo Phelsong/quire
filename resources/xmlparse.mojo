@@ -11,11 +11,6 @@ ever advanced by a codepoint's decoded width.
 from std.collections import List
 
 
-# ---------------------------------------------------------------------------
-# Parse tree
-# ---------------------------------------------------------------------------
-
-
 struct XmlElement(Copyable, Deinitable, Movable):
     """One parsed element: tag, attributes, children.
 
@@ -46,18 +41,15 @@ struct XmlElement(Copyable, Deinitable, Movable):
         self.children = move.children^
 
 
-# ---------------------------------------------------------------------------
-# Cursor: byte-positioned UTF-8 walker with one-slot pushback
-# ---------------------------------------------------------------------------
+# ----------------------------
+# Cursor: byte-positioned
+# ----------------------------
 
 
 struct _Cursor:
     """Forward-only UTF-8 cursor with one-slot pushback. next() decodes
     exactly one codepoint at the cursor's byte offset: String[byte=N] at
-    a codepoint boundary (probed) yields the codepoint starting there
-    plus its byte width, so each step is O(1) and multi-byte UTF-8
-    survives byte-for-byte. pos rests on a codepoint boundary whenever
-    it is not the sentinel end."""
+    a codepoint boundary."""
 
     var src: String
     var pos: Int  # byte offset of the next read
@@ -84,9 +76,9 @@ struct _Cursor:
         self.pushback = cp
 
 
-# ---------------------------------------------------------------------------
+# -------------------------
 # Character classes
-# ---------------------------------------------------------------------------
+# -------------------------
 
 
 def _is_ws(cp: Int) -> Bool:
@@ -109,11 +101,9 @@ def _is_name_char(cp: Int) -> Bool:
 
 def _entity_codepoint(body: String, start_cp: Int, hex_mode: Bool) -> Int:
     """Numeric value of the digit run at codepoint index start_cp; -1 on
-    an empty run, a non-digit character, or an out-of-range value (the
-    caller then keeps the entity as literal text, like an unknown name).
-
+    an empty run, a non-digit character, or an out-of-range value
     Entity bodies are ASCII (digits x/X only), so byte and codepoint
-    indices agree here and the digit run is always well-formed to walk.
+    indices agree
     """
     var value = 0
     var count = 0
@@ -177,9 +167,9 @@ def _decode_entity(body: String) -> String:
     return "&" + body + ";"
 
 
-# ---------------------------------------------------------------------------
+# -------------------------
 # Recursive descent
-# ---------------------------------------------------------------------------
+# -------------------------
 
 
 def _skip_ws(mut c: _Cursor):
@@ -320,9 +310,9 @@ def _skip_to_gt(mut c: _Cursor):
             return
 
 
-# ---------------------------------------------------------------------------
+# ------------------------
 # Public API
-# ---------------------------------------------------------------------------
+# ------------------------
 
 
 def parse_xml(text: String) raises -> XmlElement:

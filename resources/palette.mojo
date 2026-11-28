@@ -1,16 +1,6 @@
 from resources.color import Color
 
 
-# ---------------------------------------------------------------------------
-# Color palette — sourced from resources/current-theme.conf
-#
-# background    #08131a   deep sea-green (app + panels)
-# foreground    #deb88d   warm sand (primary text)
-# color3/accent #fba02f   amber-orange (primary accent)
-# color12       #1abcdd   cyan (links, focus)
-# selection_bg  #1e4862   steel teal (active/selected surfaces)
-# ---------------------------------------------------------------------------
-
 comptime WHITE = Color(255, 255, 255, 255)  # Full white for texture tinting
 comptime LOGIN_BG = Color(0x08, 0x13, 0x1A, 255)  # background #08131a
 comptime GREEN = Color(0xFB, 0xA0, 0x2F, 255)  # color3 #fba02f accent amber

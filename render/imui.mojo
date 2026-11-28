@@ -1,11 +1,7 @@
 # ui/imui.mojo — immediate-mode UI facade.
 #
 # one UIContext per frame,
-# design-pixel layout, buttons/labels/sliders/cards. Rendering now goes
-# through render/canvas.mojo (pure-Mojo rasterizer into the wl_shm frame)
-# and text through the FreeType-baked atlases in ui/font.mojo. Input comes
-# from the Wayland window (platform/window.mojo) via a WindowInput snapshot
-# the main loop refreshes each frame.
+# design-pixel layout, buttons/labels/sliders/cards.
 
 from std.collections import Dict, List
 
@@ -37,30 +33,14 @@ comptime BUTTON_PAD_X = 30.0
 # Atlas ladder sizes (must match FontSet fields in ui/font.mojo).
 comptime ATLAS_SIZES = (12, 14, 16, 18, 20, 22, 26, 32, 48, 56, 64, 81, 96)
 
-# ---------------------------------------------------------------------------
+# ------------------------------
 # Spatial navigation (gamepad dpad / arrow keys)
-# ---------------------------------------------------------------------------
+# ------------------------------
 #
 # Every interactive element registers its rect for the frame (the widget
 # primitives do it internally); focus is one of those rects, held across
-# frames by INDEX (draw order is deterministic, so position i names the
-# same element frame to frame — and when a scrolling list shifts by one
-# row, the same position names the next row, which is exactly how
-# held-dpad list walking should behave).
-#
-# Movement: _spatial_pick scores candidates by primary-axis distance plus
-# a weighted perpendicular penalty (straight columns/rows preferred; a
-# row's SAVE/PLAY children win their row because their centers align
-# better on the perpendicular axis). When the focused node's region has
-# no candidate in a scrollable direction (the screen registers
-# has-more-content hints), the engine holds focus and raises an edge
-# flag the screen consumes to scroll the list — the next frame's
-# registration then names the following row under the same index.
-#
-# All directions resolve through config keybinds (nav_up/nav_down/
-# nav_left/nav_right), and select activates the focused element, so the
-# whole scheme is rebinding via the settings screen like every other
-# action.
+# frames by INDEX (draw order is deterministic, so position  names the
+# same element frame to frame
 
 
 comptime NAV_UP = 0
@@ -68,11 +48,9 @@ comptime NAV_DOWN = 1
 comptime NAV_LEFT = 2
 comptime NAV_RIGHT = 3
 
-# Default region (region 0 = screens' non-scrolling chrome; scrolling
-# lists register a distinct region id).
+# Default region; region 0 = screens non-scrolling chrome
 comptime NAV_REGION_DEFAULT = 0
 
-# Held-nav repeat: first repeat after this long, then one step per rate.
 comptime NAV_REPEAT_DELAY_S = 0.38
 comptime NAV_REPEAT_RATE_S = 0.12
 
@@ -116,12 +94,6 @@ struct NavState(Movable):
     is deterministic, so index i names the same element frame to frame;
     on a list scrolled by one row it names the next row, which makes
     held-dpad list walking behave like a fixed cursor).
-
-    focused is an index into prev_nodes (-1 = no focus yet; the first
-    directional press homes onto the node nearest the window center).
-    Screen switches reset focus (screens are also tracked here so a nav
-    press landing on the same frame as a screen change can't move focus
-    against the previous screen's geometry).
     """
 
     var prev_nodes: List[Rect]  # last frame's rects (movement source)
@@ -257,22 +229,7 @@ def _nav_home(ns: NavState, screen_w: Int, screen_h: Int) -> Int:
 
 @always_inline
 def _ladder_nearest(target: Int) -> Int:
-    """Nearest baked-atlas rung for a target pixel size.
-
-    The ladder is strictly ascending, so the nearest rung is the first one
-    whose midpoint with its right neighbor the target has not passed; above
-    the last midpoint the top rung (96) wins. Exact midpoints keep the
-    SMALLER rung — the same first-wins-on-ties rule as the original List
-    scan this replaces — and half-integer midpoints (72.5, 88.5) can never
-    be hit by an Int target, so the integer bounds below match it exactly.
-    Literally indexes the static ATLAS_SIZES tuple, so every subscript is
-    constant-folded — no heap allocation per call.
-
-    Range quirk kept from the old List scan: its (rung 12, diff 1000) seed
-    could only be beaten by candidates < 1000 away, so a target outside
-    every rung's ±1000 window (<= -988 or >= 1096) returned rung 12; the
-    same guard reproduces that exactly.
-    """
+    """Nearest baked-atlas rung for a target pixel size."""
     if target <= -988 or target >= 1096:
         return ATLAS_SIZES[0]
     if target <= 13:  # midpoint(12, 14)
@@ -302,9 +259,9 @@ def _ladder_nearest(target: Int) -> Int:
     return ATLAS_SIZES[12]
 
 
-# ---------------------------------------------------------------------------
+# --------------------------------
 # Minimal geometric types
-# ---------------------------------------------------------------------------
+# --------------------------------
 
 
 struct Vec2(Copyable, ImplicitlyCopyable, Movable):
@@ -346,9 +303,9 @@ def _point_in_rect(px: Float64, py: Float64, r: Rect) -> Bool:
     return True
 
 
-# ---------------------------------------------------------------------------
+# -------------------------------
 # Result struct
-# ---------------------------------------------------------------------------
+# -------------------------------
 
 
 struct UIResult(Copyable, ImplicitlyCopyable, Movable):
@@ -367,15 +324,10 @@ struct UIResult(Copyable, ImplicitlyCopyable, Movable):
         self.bounds = bounds
 
 
-# ---------------------------------------------------------------------------
+# -----------------------------
 # Key state helpers (libinput keyboard state)
-# ---------------------------------------------------------------------------
-# Keyboard handling: the main loop pumps Wayland key events into a frame-
-# scoped ring inside WindowInput (platform/window.mojo). Every press the
-# frame collected stays queued until the next poll clears it, so no event
-# is lost when a frame runs long. The UI drains it through the helpers
-# below: `key_pressed(K)` reports any press of K in the frame, and
-# `char_pressed()` yields queued printable presses one call at a time.
+# -----------------------------
+# Keyboard handling: the main loop pumps Wayland key events into a frame
 
 
 struct UIContext:
@@ -385,34 +337,20 @@ struct UIContext:
     The cursor advances downward; `begin_panel`/`end_panel` push/pop
     a sub-region. All sizes are in design pixels; `ui_scale` converts
     them to screen pixels for both layout and drawing.
-
-    Storage model (unchanged): the font ladder, Canvas, WindowInput and
-    Gamepad live in heap boxes owned by main.mojo for the whole process
-    lifetime; the context borrows them through raw pointers (struct
-    copies of these types share COW/mask storage and have historically
-    double-freed it). Consumers never touch the pointers: `canvas()`
-    and `font()` return language-level reference views (single confined
-    unsafe-offset deref below), and input/gamepad reads go through the
-    methods at the top of the struct.
     """
 
-    # Heap-box dependencies (main.mojo owns the boxes — see top of struct).
-    # Underscore-private by convention; every external read routes through
     # the ref-returning accessors so no consumer derefs a pointer.
     var _fonts: Pointer[FontSet, MutUntrackedOrigin]
     var _canvas: Pointer[Canvas, MutUntrackedOrigin]
     var _input: Pointer[WindowInput, MutUntrackedOrigin]
-    # Gamepad is optional (batch 1): None = no pad handled, gamepad binds inert.
+    # Gamepad is optional
     var _gamepad: Optional[Pointer[Gamepad, MutUntrackedOrigin]]
     var dt: Float64
     var mouse_pos: Vec2
-    var mouse_pressed: Bool  # True on the frame the left button went down
-    var mouse_down: Bool  # True while the left button is held
-    # Touch-origin tracking (mirrors WindowInput; see its doc comment).
-    # True while the active press came from a touch—used by screens that
-    # scroll via drag (library list) to defer press-edge actions.
+    var mouse_pressed: Bool
+    var mouse_down: Bool  # held
     var press_is_touch: Bool
-    var touch_start: Vec2  # where the current touch drag began (screen px)
+    var touch_start: Vec2
     var screen_w: Int  # Current window width (screen pixels)
     var screen_h: Int  # Current window height (screen pixels)
     var ui_scale: Float32  # screen_px = design_px * ui_scale (layout + dpi)
@@ -424,13 +362,8 @@ struct UIContext:
     var panel_stack: List[Float32]  # Saved cursor_x/w values for nesting
     var item_clicked: Bool  # True if any element consumed the click this frame
     var keybinds: Dict[String, List[List[Int]]]  # action -> resolved combos
-    # char_pressed() drain cursor: next not-yet-yielded ring index (
-    # frame-local — a fresh UIContext starts draining at 0). Only text
-    # input consumes this.
     var char_cursor: Int
-    # Spatial navigation (gamepad dpad / arrow keys). The engine state
-    # lives in a NavState heap box owned by main (cross-frame); here:
-    # the borrow + the frame's gate flags.
+    # Spatial navigation
     var _nav: Optional[Pointer[NavState, MutUntrackedOrigin]]
     var nav_screen: Int  # current screen index (screen-change reset)
     var nav_active: Bool  # False while the settings rebind capture runs
@@ -464,9 +397,7 @@ struct UIContext:
         self.dt = dt
         # libinput already merges touch into the mouse (TOUCH_DOWN/MOTION
         # simulate press/move/release on the primary slot), so the UI only
-        # needs the pointer view; a touch tap surfaces as a normal click.
-        # One confined pointer deref here; the frame snapshot fields then
-        # read like plain fields for the rest of the ctor.
+        # needs the pointer view;
         ref inp = input[unsafe_offset=0]
         self.mouse_pos = Vec2(inp.mouse_x, inp.mouse_y)
         self.mouse_pressed = inp.mouse_pressed
@@ -475,9 +406,7 @@ struct UIContext:
         self.touch_start = Vec2(inp.touch_start_x, inp.touch_start_y)
         self.screen_w = screen_w
         self.screen_h = screen_h
-        # Layout scale = min dimension ratio * dpi. Keeps UI proportional to
-        # window size and crisp on HiDPI. Clamped to >= 0.5 so elements stay
-        # usable on very small windows.
+        # Layout scale = min dimension ratio * dpi.
         var sx = Float32(screen_w) / Float32(DESIGN_W)
         var sy = Float32(screen_h) / Float32(DESIGN_H)
         var dim_scale = sx
@@ -488,10 +417,7 @@ struct UIContext:
         self.ui_scale = dim_scale * Float32(dpi_scale)
         if self.ui_scale < 0.5:
             self.ui_scale = 0.5
-        # Font scale = dimension ratio only (NO dpi — the wl_shm buffer is at
-        # physical resolution, so applying dpi here double-scales the baked
-        # glyph atlases and makes text blurry). The user-configurable
-        # font_multiplier lets users pick larger/smaller base font sizes.
+        # Font scale = dimension ratio only
         var fs = dim_scale * Float32(font_multiplier)
         if fs < 0.5:
             fs = 0.5
@@ -508,24 +434,12 @@ struct UIContext:
         self.nav_active = nav_active
         self.nav_lr = nav_lr
         self.keybinds = keybinds^
-        # Spatial navigation consumes the frame's directional edges here —
-        # before any screen draws — so widget activation flags are already
-        # settled when the widgets render.
         self._nav_begin_frame()
 
-    # ------------------------------------------------------------------
-    # Dependency views — the ONLY pointer derefs in the facade
-    # ------------------------------------------------------------------
+    # -----------------------------
+    # Dependency views
+    # -----------------------------
     # Each access point below confines exactly one unsafe-offset deref;
-    # screens/widgets consume plain views and calls instead:
-    #
-    #   ui.canvas().fill_rect(...)              # mutable view of boxed Canvas
-    #   ref atlas = ui.font(22)                 # read-only atlas view (metrics)
-    #   ui.draw_text(t, x, baseline, 22, color) # atlas resolved internally
-    #
-    # This toolchain supports ref-valued function returns (probed) but NOT
-    # reference-typed struct fields or ref params — which is why the raw
-    # pointers remain the storage and each view is minted per call.
 
     def canvas(mut self) -> ref[MutAnyOrigin] Canvas:
         """Mutable view into the heap-boxed Canvas (main owns the box and
@@ -573,9 +487,9 @@ struct UIContext:
         ref pad = self._gamepad.value()[unsafe_offset=0]
         return pad.last_button()
 
-    # ------------------------------------------------------------------
+    # ----------------------------
     # Spatial navigation engine (gamepad dpad / arrow keys)
-    # ------------------------------------------------------------------
+    # ----------------------------
 
     def _nav_begin_frame(mut self):
         """Frame-start nav processing: swap the rect lists, reset focus
@@ -591,9 +505,6 @@ struct UIContext:
             return
         ref ns = self._nav.value()[unsafe_offset=0]
 
-        # Swap: last frame's registrations become the movement source;
-        # cur starts empty for this frame's draws. Field-to-field moves
-        # aren't expressible through the box pointer (no origin), so the
         # swap is copies — tens of small rects per frame, trivial cost.
         ns.prev_nodes = ns.cur_nodes.copy()
         ns.prev_regions = ns.cur_regions.copy()
@@ -630,26 +541,19 @@ struct UIContext:
             ns.focused = -1
 
         if not self.nav_active:
-            # Rebind capture owns the pad this frame: navigation inert
-            # (the capture consumes the press instead).
             for i in range(4):
                 ns.repeat_t[i] = 0.0
             return
 
-        # Directions this frame: edge (just pressed) and held (repeat).
-        # Left/right are screen-gated (the player's base layout owns them
-        # for the ±30s seeks).
         var dirs = List[Bool]()
         dirs.append(self.check_keybind("nav_up"))
         dirs.append(self.check_keybind("nav_down"))
         dirs.append(self.check_keybind("nav_left"))
         dirs.append(self.check_keybind("nav_right"))
 
-        # The select action activates the focused element this frame.
         ns.activate = self.check_keybind("select")
 
         for dir in range(4):
-            # Left/right honor the screen gate fully: no step, no repeat.
             if dir >= NAV_LEFT and not self.nav_lr:
                 ns.repeat_t[dir] = 0.0
                 continue
@@ -668,12 +572,7 @@ struct UIContext:
     def _nav_held(self, dir: Int) -> Bool:
         """Held-state test for a nav direction's combos (gates the repeat
         cadence).
-
-        Keyboard keys measure FRESH press events, never the sticky
-        last-event heuristic: the compositor's auto-repeat refreshes held
-        keys as new press events and a release ends them, so a single tap
-        cannot phantom-repeat. Gamepad keys use the pad's true down-state
-        (the evdev layer has no auto-repeat)."""
+        """
         try:
             ref combos = self.keybinds[_nav_action_for(dir)]
             for i in range(len(combos)):
@@ -688,7 +587,6 @@ struct UIContext:
                             held_ok = False
                             break
                     else:
-                        # keyboard: event-driven hold (auto-repeat refreshes)
                         if not self._key_pressed(code):
                             held_ok = False
                             break
@@ -703,11 +601,7 @@ struct UIContext:
 
         Resolution order: same-region candidate; else (vertical move,
         focused node lies in a scroll region, and the screen registered
-        more content that way) hold focus and raise the edge flag the
-        screen consumes to scroll; else any-region candidate; else
-        nothing. Unfocused: home onto the node nearest the window
-        center (pick-up-and-play — the first press selects something
-        sane)."""
+        more content that way)"""
         if not self._nav:
             return
         ref ns = self._nav.value()[unsafe_offset=0]
@@ -728,18 +622,11 @@ struct UIContext:
         )
         var vertical = dir == NAV_UP or dir == NAV_DOWN
 
-        # Scroll-region members stay inside their region (a row's SAVE /
-        # PLAY and the next row beat far-away chrome), hold at the edge
-        # when scrollable content sits beyond it, and only then escape.
-        # Chrome (no hint) picks across the whole screen — free entry
-        # into the content, so a walk never traps in the header.
+        # Scroll-region members stay inside their region
         var move = -1
         if focused_region in ns.prev_hints:
             move = self._nav_pick(fx, fy, dir, focused_region, True)
             if move < 0 and vertical:
-                # Hold the cursor for the screen to scroll; the next
-                # registration pass names the next row. Dict.get is
-                # non-raising (returns the default when absent).
                 var hint = ns.prev_hints.get(focused_region, ScrollHint())
                 var content_that_way = hint.has_above
                 if dir == NAV_DOWN:
@@ -780,10 +667,7 @@ struct UIContext:
     def nav_node(mut self, r: Rect, region: Int = NAV_REGION_DEFAULT) -> Int:
         """Register an interactive rect for this frame; returns its nav id
         (also valid for the manual `nav_activated`/`nav_focused` checks).
-        Call exactly once per element per frame — draw order defines ids.
-        A negative region means NOT focusable (disabled buttons, unwired
-        stubs): nothing is registered and the -1 id never focuses or
-        activates."""
+        """
         if not self._nav:
             return -1
         if region < 0:
@@ -857,9 +741,9 @@ struct UIContext:
             BORDER_FOCUS,
         )
 
-    # ------------------------------------------------------------------
+    # --------------------------------
     # Keyboard helpers (libinput state)
-    # ------------------------------------------------------------------
+    # --------------------------------
 
     def _key_pressed(self, code: Int) -> Bool:
         """True if `code` was pressed this frame (press-edge event)."""
@@ -870,11 +754,7 @@ struct UIContext:
         """Approximate key-held test from the event stream.
 
         The Wayland shim queues discrete events only, so a true held-down
-        map does not exist yet. A modifier is treated as held while the
-        most recent key event (`last_event_key`, cross-frame) is still
-        this code OR while the code had a press edge this frame (coarse,
-        but single-key combos — the overwhelming majority in Quire — are
-        exact).
+        map does not exist yet.
         """
         ref inp = self._input[unsafe_offset=0]
         if Int(inp.last_event_key) == code:
@@ -913,10 +793,8 @@ struct UIContext:
         """Return True if any combo for this action was triggered this frame.
 
         A combo is a List[Int] of keycodes. The last keycode is the trigger
-        (checked via the pressed edge); all preceding keys are modifiers
-        that must be held down. Gamepad codes are stored as
-        GAMEPAD_SENTINEL + button_code to distinguish them from keyboard
-        keycodes. Returns False if the action has no combos.
+
+        Returns False if the action has no combos.
         """
         try:
             ref combos = self.keybinds[action]
@@ -926,7 +804,6 @@ struct UIContext:
                 ref combo = combos[i]
                 if len(combo) == 0:
                     continue
-                # Last key must be pressed this frame.
                 var trigger = combo[len(combo) - 1]
                 if not self._is_pressed(trigger):
                     continue
@@ -967,9 +844,9 @@ struct UIContext:
         self.char_cursor = inp.key_ring_count
         return 0
 
-    # ------------------------------------------------------------------
+    # --------------------------
     # Scaling helpers — convert design px to screen px
-    # ------------------------------------------------------------------
+    # --------------------------
 
     def s(mut self, design_px: Float64) -> Float32:
         """Scale a design-pixel scalar to screen pixels."""
@@ -984,16 +861,13 @@ struct UIContext:
             Float64(Float32(h) * self.ui_scale),
         )
 
-    # ------------------------------------------------------------------
-    # Font ladder — pick the baked atlas nearest to the target pixel size
-    # ------------------------------------------------------------------
+    # -------------------------
+    # Font ladder
+    # -------------------------
 
     def _atlas_px(mut self, design_size: Int) -> Int:
         """Atlas pixel size for a design-pixel font size (nearest ladder step).
 
-        Mirrors the old Font ladder (font_12..font_96) but indexes by the
-        RENDER size (design * font_scale), since the baked atlases draw at
-        their native pixel size. The walk itself is `_ladder_nearest` —
         static ATLAS_SIZES subscripts, no heap allocation per call.
         """
         var target = Int(Float32(design_size) * self.font_scale)
@@ -1014,9 +888,9 @@ struct UIContext:
         """Convert a measured text height (screen px) to design px."""
         return Float64(measured_y) / Float64(self.font_scale)
 
-    # ------------------------------------------------------------------
+    # -------------------------
     # Layout cursor — vertical flow with panel push/pop
-    # ------------------------------------------------------------------
+    # -------------------------
 
     def move_to(mut self, x: Float64, y: Float64):
         """Move the cursor to a design-pixel position."""
@@ -1054,9 +928,9 @@ struct UIContext:
         self.cursor_x += sx
         self.cursor_w -= sx
 
-    # ------------------------------------------------------------------
+    # -----------------------------
     # Element helpers
-    # ------------------------------------------------------------------
+    # -----------------------------
 
     def _hit(mut self, r: Rect) -> Bool:
         return _point_in_rect(
@@ -1105,9 +979,9 @@ struct UIContext:
         var w = Float32(atlas.text_width(text))
         return Vec2(Float64(w), Float64(atlas.line_height))
 
-    # ------------------------------------------------------------------
+    # ----------------------------
     # Primitive: label / text
-    # ------------------------------------------------------------------
+    # ----------------------------
 
     def label(mut self, text: String, size: Int, color: Color):
         """Draw text at the cursor. Advances cursor by one line."""
@@ -1138,9 +1012,9 @@ struct UIContext:
         )
         self.advance(Float64(size) + 4.0)
 
-    # ------------------------------------------------------------------
-    # Primitive: button
-    # ------------------------------------------------------------------
+    # ----------------------------
+    #  button
+    # ----------------------------
 
     def _label_screen_w(mut self, label: String, fsize: Int) -> Float64:
         """Rendered label width in screen px at the ladder's native size."""
@@ -1314,9 +1188,9 @@ struct UIContext:
         var ty = Float64(r.y) + (Float64(r.height) - th) / 2.0
         self.draw_text(label, tx, ty + Float64(atlas.ascent), fsize, fg)
 
-    # ------------------------------------------------------------------
-    # Primitive: panel / card background
-    # ------------------------------------------------------------------
+    # ---------------------------
+    # panel / card background
+    # --------------------------
 
     def card(
         mut self,
@@ -1368,9 +1242,9 @@ struct UIContext:
             bottom,
         )
 
-    # ------------------------------------------------------------------
-    # Primitive: slider (progress / volume)
-    # ------------------------------------------------------------------
+    # ------------------------
+    # slider (progress / volume)
+    # -----------------------
 
     def slider(
         mut self,
@@ -1451,9 +1325,9 @@ struct UIContext:
             pct = 1.0
         return vmin + pct * (vmax - vmin)
 
-    # ------------------------------------------------------------------
-    # Primitive: selectable list row
-    # ------------------------------------------------------------------
+    # ------------------------
+    # selectable list row
+    # -----------------------
 
     def selectable_row(
         mut self,
@@ -1495,9 +1369,9 @@ struct UIContext:
             self.focus_ring(r)
         return UIResult(hovered=hovered, clicked=clicked, bounds=r)
 
-    # ------------------------------------------------------------------
+    # ---------------------
     # Scissor helpers
-    # ------------------------------------------------------------------
+    # ---------------------
 
     def begin_clip(mut self, x: Float64, y: Float64, w: Float64, h: Float64):
         var sx = Int(Float32(x) * self.ui_scale)

@@ -7,6 +7,31 @@ from std.os import getenv, fstat
 from std.ffi import external_call, c_int
 
 
+from std.collections import List
+
+
+def audio_cache_extensions() -> List[String]:
+    """Extensions a cached audio track may carry, ffmpeg-decodable all.
+
+    One list for every "is this book downloaded?" check (library screen,
+    player screen, offline sidecar bookkeeping) so the screens can never
+    disagree about which files count. mka/mkv/opus cover the library's
+    transitioned opus-in-matroska files — ffmpeg decodes them natively.
+    """
+    var exts = List[String]()
+    exts.append("mp3")
+    exts.append("m4b")
+    exts.append("m4a")
+    exts.append("aac")
+    exts.append("flac")
+    exts.append("ogg")
+    exts.append("opus")
+    exts.append("mka")
+    exts.append("mkv")
+    exts.append("wav")
+    return exts^
+
+
 def _is_executable(filepath: String) raises -> Bool:
     """Check if a file exists and is executable.
 
@@ -68,17 +93,13 @@ def _shell_quote(s: String) -> String:
     return out
 
 
-# ---------------------------------------------------------------------------
-# Native file operations (libc rename via external_call)
-# ---------------------------------------------------------------------------
+# ----------------------------------------------
+# Native file operations
+# ---------------------------------------------
 
 
 def _mojo_rename(src: String, dst: String) raises:
-    """Rename a file via libc rename(2).
-
-    std.os has no rename() wrapper on this toolchain, so we call libc
-    directly through std.ffi.external_call. Raises on failure.
-    """
+    """Rename a file via libc rename(2)."""
     var mut_src = src
     var mut_dst = dst
     var rc = external_call["rename", c_int](
@@ -116,8 +137,7 @@ def truncate_string(var text: String, ref length: Int) -> String:
 
     Pure-Mojo implementation via codepoint_slices(): never splits inside
     multi-byte UTF-8 continuation bytes (which would corrupt the string or
-    abort at runtime). Called from the UI draw path many times per frame,
-    so it must stay free of Python interop calls.
+    abort at runtime).
     """
     if length <= 0:
         return String()
@@ -146,7 +166,7 @@ def truncate_to_width(
 
     Character widths are estimated at `avg_char_px` design px per codepoint
     scaled by `font_scale`; callers pass a per-font-size constant measured
-    once (see the caller comment in player_screen._draw_info_popover).
+    once
     """
     var max_chars = Int(max_width_px / (avg_char_px * font_scale))
     if max_chars < 1:
@@ -162,8 +182,7 @@ def truncate_to_width(
 def split_wrap_chars(text: String, chars_per_line: Int) -> List[String]:
     """Hard-wrap `text` into lines of `chars_per_line` codepoints.
 
-    Prefers breaking at the last space in each window so words don't split
-    mid-word; a line with no space (longer than the window) breaks hard.
+    Prefers breaking at the last space
     """
     var lines = List[String]()
     if text.byte_length() == 0:

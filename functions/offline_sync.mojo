@@ -1,12 +1,4 @@
 """Offline library sync — backfill metadata sidecars for audio on disk.
-
-Downloads made before the sidecar store existed have an audio file in the
-cache but no ~/.config/quire/saved/<id>.json, so the offline library can't
-show their title/author/progress. This module (functions layer — it may
-call both plex_bridge and offline_library) backfills those sidecars from
-the server when a connection is available. Run rarely: flagged by a scan,
-fired once per library load, entirely skipped when everything already has
-a sidecar.
 """
 
 from std.collections import List
@@ -28,12 +20,7 @@ from resources.offline_library import (
 
 def sync_saved_sidecars(mut session: PlexSession) raises -> Int:
     """Backfill sidecars for downloaded IDs that lack one; returns count.
-
-    For each cached audio file stem (all offline-playable books, whatever
-    wrote them) with no sidecar, fetch the book detail and write the
-    sidecar with the server's viewOffset as the resume point. Books the
-    server doesn't know (removed, foreign file) are skipped — their rows
-    stay title-less rather than blocking the rest."""
+    0"""
     var token = session.server_token
     if token.byte_length() == 0:
         token = session.account_token

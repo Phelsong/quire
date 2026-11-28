@@ -43,9 +43,9 @@ from ui.widgets import TextInput, Button, Checkbox, PlexBookCard
 from ui.font import FontSet
 from ui import Screen
 
-# ---------------------------------------------------------------------------
-# Login screen — OAuth PIN flow (immediate-mode UI)
-# ---------------------------------------------------------------------------
+# ------------------------
+# Login screen — OAuth PIN flow
+# ------------------------
 
 
 struct LoginScreen:
@@ -54,7 +54,6 @@ struct LoginScreen:
     var auth_complete: Bool  # Set True when OAuth succeeds, triggers transition to SelectionScreen
 
     def __init__(out self, screen_w: Int, screen_h: Int):
-        # No retained button state — IMUI draws + handles input each frame.
         self.status_message = ""
         self.status_color = TEXT_LIGHT
         self.auth_complete = False
@@ -143,11 +142,10 @@ struct LoginScreen:
         ui.move_to(card_x, card_y + 30.0)
         ui.label_centered("Sign in with your Plex account", 18, TEXT_LIGHT)
 
-        # --- Connect button (inside card, full width minus padding) ---
+        # --- Connect button
         var pad = 40.0
         var btn_h = 56.0
         ui.move_to(card_x + pad, card_y + card_h * 0.55)
-        # Constrain button width to card width minus padding on both sides
         ui.cursor_w = Float32(card_w - pad * 2.0) * ui.ui_scale
         var result = ui.button("CONNECT WITH PLEX", btn_h)
 

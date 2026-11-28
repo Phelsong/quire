@@ -3,12 +3,7 @@
 HTTP calls go through Python httpx (Mojo has no native HTTP client yet),
 but the Python boundary is narrow: _http_get and _http_post_form are the
 only functions that touch PythonObject, and they return a parsed
-XmlElement — every endpoint downstream is pure Mojo working on checked
-XML accessors. Plex is asked for XML on every transport (Accept:
-application/xml, plex.tv v2 included) and the responses parse in pure
-Mojo with resources.xmlparse — no JSON parser anywhere. Headers live in
-the native PlexHeaders struct and only cross into Python at the httpx
-call sites.
+XmlElement 
 """
 
 from std.logger import Logger, Level
@@ -18,7 +13,7 @@ from std.os import makedirs, path, remove, getenv
 from std.pathlib import Path
 from std.time import perf_counter
 
-from functions.helpers import _mojo_rename
+from functions.helpers import _mojo_rename, audio_cache_extensions
 from resources.xmlparse import parse_xml, XmlElement
 from resources.plex_api_types import (
     ServerTestResult,
@@ -45,9 +40,12 @@ from resources.config import (
     LOG_LEVEL,
 )
 
-# ---------------------------------------------------------------------------
+# -------------------------------------------------------------
 # Plex session — authenticated session data
-# ---------------------------------------------------------------------------
+# -------------------------------------------------------------
+comptime PRODUCT_NAME = "Quire"
+comptime PRODUCT_VERSION = "0.1.0"
+comptime _DOWNLOADER_MOD_KEY = "_QUIRE_DOWNLOADER_MODULE"
 
 
 struct PlexSession(Movable):
@@ -63,15 +61,7 @@ struct PlexSession(Movable):
     var library_name: String  # Selected library display name
     var username: String
     var logged_in: Bool
-
-    # Known-offline state. Set by a failed boot probe or a failed primary
-    # fetch (load_data, run_search, load_book detail/tracks); cleared by the
-    # next successful server operation or a successful re-probe. While it
-    # holds, the UI paths skip server round-trips entirely (sidecar store
-    # + local audio only) instead of burning HTTP timeouts.
     var offline: Bool
-    # perf_counter() seconds of the last failed probe/fetch — arms the
-    # re-probe window consumed by LibraryScreen._offline_probe_ok.
     var last_offline_probe_s: Float64
 
     def __init__(out self):
@@ -110,10 +100,7 @@ def _percent_encode(s: String) -> String:
     byte-by-byte per RFC 3986 (each UTF-8 byte is its own %XX escape).
 
     Walks codepoint slices, not byte indices: a byte cursor panics the
-    moment a string carries one non-ASCII character ("String span index,
-    N does not lie on a codepoint boundary" — an uncatchable abort that
-    used to kill the app whenever a search query held an accented char,
-    a curly quote, an ellipsis, ...).
+    moment a string carries is a non-ASCII character
     """
     var result = String()
     for cp_slice in s.codepoint_slices():
@@ -158,12 +145,9 @@ def _is_unreserved(cp: Int) -> Bool:
     )
 
 
-# ---------------------------------------------------------------------------
+# -----------------------------------------------------------
 # Plex headers
-# ---------------------------------------------------------------------------
-
-comptime PRODUCT_NAME = "Quire"
-comptime PRODUCT_VERSION = "0.1.0"
+# -----------------------------------------------------------
 
 
 @fieldwise_init
@@ -192,14 +176,7 @@ struct PlexHeaders(ConvertibleToPython, Copyable, Movable):
 def gethostname() -> String:
     """The machine's hostname, read from /proc/sys/kernel/hostname.
 
-    Memoized on Python `builtins` (the process-live cache pattern from
-    _downloader_module — this toolchain has no module-scoped Mojo state).
-    Every plex_headers() call embeds the name in X-Plex-Device-Name, so
-    re-reading /proc per request was per-request kernel churn on the UI
-    thread. HTTP runs in main's frame loop only (single thread), so the
-    cached attribute has no race. An empty read is NOT memoized: the
-    header is optional, so a failed read just retries on the next
-    request.
+    Memoized on Python `builtins`
     """
     try:
         var builtins = Python.import_module("builtins")
@@ -247,7 +224,11 @@ def plex_headers(
     headers["X-Plex-Client-Profile-Extra"] = (
         "add-direct-play-profile("
         "type=musicProfile"
-        "&container=mp4,m4a,m4b,mp3,flac,ogg,opus"
+        # Decoding happens in the local ffmpeg subprocess (AudioPipe), not
+        # a browser codec set — declare the real capability so the server
+        # hands raw files instead of transcoding to mp3. mka/mkv cover
+        # opus-in-matroska audiobook files.
+        "&container=mp4,m4a,m4b,mp3,flac,ogg,opus,mka,mkv,webm"
         "&audioCodec=aac,mp3,flac,vorbis,opus"
         "&videoCodec=*"
         "&subtitleCodec=*)"
@@ -259,22 +240,13 @@ def plex_headers(
     return headers^
 
 
-# ---------------------------------------------------------------------------
+# ------------------------------------------------------------
 # HTTP helpers
-# ---------------------------------------------------------------------------
+# ------------------------------------------------------------
 
 
 def _httpx_module() raises -> PythonObject:
-    """The httpx module, imported once per process and cached on
-    `builtins` — the same process-live pattern as _downloader_module down
-    below (this toolchain has no module-scoped Mojo state).
-
-    Every request used to call Python.import_module("httpx") afresh;
-    requests here fire from the render loop (progress pushes) and behind
-    keystrokes (search), so the module is resolved once and the per-call
-    cost drops to an attribute lookup. HTTP runs on the app's UI thread
-    only (driven from main's frame loop), so the cache has no race.
-    """
+    """The Python httpx module"""
     var builtins = Python.import_module("builtins")
     try:
         var cached = builtins._QUIRE_HTTPX_MODULE
@@ -293,10 +265,7 @@ def _http_get(
     """GET via httpx, parse the body into an XmlElement.
 
     The Python boundary: httpx runs here, and the response text crosses
-    back as a String exactly once. Callers get a parsed element tree —
-    native Mojo from here down. Plex serves XML on every transport the
-    bridge uses (Accept: application/xml); a non-XML body fails to parse
-    and callers' existing catch-and-degrade paths handle it."""
+    back as a String"""
     var httpx = _httpx_module()
 
     var logger = Logger[LOG_LEVEL]()
@@ -328,12 +297,8 @@ def _http_post_form(
 ) raises -> XmlElement:
     """POST with urlencoded form body, parse the response into an
     XmlElement.
-
-    Companion to _http_get — same Python boundary, native Mojo inputs.
     """
     var httpx = _httpx_module()
-
-    # Build the urlencoded body natively (matches requests' data=dict form).
     var encoded = String()
     var first = True
     for entry in body.items():
@@ -366,8 +331,7 @@ def _http_post_form(
 # ---------------------------------------------------------------------------
 # XML accessors — Plex's attribute-typed surface. PMS protocol-1 XML and
 # the plex.tv v2 serializer both ride attributes (element fields never
-# have child text), so every field read is an attribute read, typed
-# through these guards instead of trusting the wire.
+# have child text)
 # ---------------------------------------------------------------------------
 
 
@@ -454,18 +418,14 @@ def _vitems(
     return out^
 
 
-# ---------------------------------------------------------------------------
-# Streaming download helper (implemented in Python via evaluate, compiled once)
-# ---------------------------------------------------------------------------
-
-
-comptime _DOWNLOADER_MOD_KEY = "_QUIRE_DOWNLOADER_MODULE"
+# ------------------------------------------------------
+# Streaming download helper
+# ------------------------------------------------------
 
 
 def _downloader_module() raises -> PythonObject:
     """Compile the streaming file-download helper once, lazily.
 
-    The compiled module is stashed on `builtins` (process-live cache).
     The download runs entirely in Python (httpx client.stream →
     iter_bytes → file.write), so a multi-hundred-MB audiobook never
     enters Mojo memory — Mojo only sees the returned content-type string.
@@ -497,9 +457,9 @@ def stream_download(url, headers, path, timeout=120.0):
     return mod
 
 
-# ---------------------------------------------------------------------------
+# -----------------------------------------------------------
 # Account info
-# ---------------------------------------------------------------------------
+# -----------------------------------------------------------
 
 
 def get_account_info(
@@ -511,8 +471,8 @@ def get_account_info(
     JSON-only, and this bridge is XML-only; the v2 route with Accept:
     application/xml serves the same fields as attributes (root <user>,
     same keys python-plexapi's MyPlexAccount reads).
-    Returns AccountInfo struct; an unreachable shape degrades to blanks
-    (same contract as before).
+
+    Returns AccountInfo struct.
     """
     var headers = plex_headers(token=account_token, client_id=client_id)
     try:
@@ -528,9 +488,9 @@ def get_account_info(
         return AccountInfo()
 
 
-# ---------------------------------------------------------------------------
+# -------------------------------------------------------
 # Server discovery
-# ---------------------------------------------------------------------------
+# -------------------------------------------------------
 
 
 def _card_from_metadata(v: XmlElement) raises -> PlexBookCard:
@@ -661,13 +621,7 @@ def probe_server(
     client_id: String = "",
     timeout_s: Float64 = 2.5,
 ) -> ServerTestResult:
-    """Identity check with a short scalar timeout — the offline fast path.
-
-    Same /identity endpoint and result shape as test_server, but the httpx
-    timeout defaults to 2.5s instead of 30 so a boot restore can decide
-    reachable-vs-offline in a few seconds instead of blocking the first
-    frame for 30. Catches its own exceptions and returns ok=False (never
-    raises) — callers branch on the flag, not on exceptions."""
+    """Identity check with a short scalar timeout — the offline fast path."""
     var result = ServerTestResult()
     try:
         var headers = plex_headers(token=token, client_id=client_id)
@@ -703,9 +657,9 @@ def find_best_connection(
         return ""
 
 
-# ---------------------------------------------------------------------------
+# ----------------------------------------------------
 # Library browsing
-# ---------------------------------------------------------------------------
+# ----------------------------------------------------
 
 
 def get_libraries(
@@ -754,7 +708,6 @@ def get_audiobooks(
     try:
         data = _http_get(url, headers)
     except e:
-        # Fallback: try without type filter (some servers reject type=9)
         print("[plex_bridge] get_audiobooks primary URL failed: " + String(e))
         url = "{}/library/sections/{}/all".format(server_url, library_id)
         try:
@@ -805,11 +758,6 @@ def search_audiobooks(
     """Search audiobooks across the whole library by title (server-side).
 
     Uses Plex's `title=<query>` filter on the section's `all` endpoint. This
-    searches the entire library regardless of pagination state, returning all
-    matches (capped at 500). An empty query returns an empty result list.
-
-    Falls back to client-side substring matching on title + author if the
-    server rejects the title= filter (older servers).
     """
     var result = AudiobookResult()
     if query.byte_length() == 0:
@@ -819,7 +767,6 @@ def search_audiobooks(
     headers["X-Plex-Container-Start"] = "0"
     headers["X-Plex-Container-Size"] = "500"
 
-    # URL-encode the query for the title= parameter (Mojo-native, no Python).
     var encoded_query = _percent_encode(query)
     var url = "{}/library/sections/{}/all?type=9&title={}".format(
         server_url, library_id, encoded_query
@@ -829,7 +776,6 @@ def search_audiobooks(
     try:
         data = _http_get(url, headers)
     except e:
-        # Fallback: try without type filter.
         url = "{}/library/sections/{}/all?title={}".format(
             server_url, library_id, encoded_query
         )
@@ -879,12 +825,7 @@ def _search_by_author(
     query: String,
     client_id: String,
 ) raises -> AudiobookResult:
-    """Fallback: fetch a large batch and filter client-side on title+author.
-
-    Used when the server's title= filter returns no results (some Plex
-    configurations don't support it). Lowercases both the query and the
-    fields for case-insensitive substring matching.
-    """
+    """Fallback: fetch a large batch and filter client-side on title+author."""
     var result = AudiobookResult()
     var headers = plex_headers(token=token, client_id=client_id)
     headers["X-Plex-Container-Start"] = "0"
@@ -973,7 +914,6 @@ def get_book_detail(
     for i in range(gcount):
         result.genres.append(_vstr(genre_list[i], "tag"))
 
-    # Chapters (from detail level — may be empty, filled later by get_track_chapters)
     result.chapters = List[PlexChapter]()
 
     return result^
@@ -991,8 +931,6 @@ def get_book_tracks(
     var data = _http_get(url, headers)
 
     var container = _container_of(data^)
-    # Tracks arrive as <Track> elements (protocol-1 <Directory> for
-    # albums only; children endpoint serves Track).
     var metadata = _vitems(container, "Track", alt="Metadata")
 
     var tracks = List[PlexTrack]()
@@ -1062,9 +1000,9 @@ def get_track_chapters(
     return chapters^
 
 
-# ---------------------------------------------------------------------------
+# ------------------------------------------------------
 # Collections
-# ---------------------------------------------------------------------------
+# ------------------------------------------------------
 
 
 def get_collections(
@@ -1129,9 +1067,9 @@ def get_collection_books(
     return items^
 
 
-# ---------------------------------------------------------------------------
+# ----------------------------------------------------
 # Playback URL resolution
-# ---------------------------------------------------------------------------
+# ----------------------------------------------------
 
 
 def get_playback_decision(
@@ -1148,14 +1086,8 @@ def get_playback_decision(
     """
     var headers = plex_headers(token=token, client_id=client_id)
 
-    # The universal decision endpoint only resolves when the request maps to
-    # a built-in server client profile (Chrome, Windows, Firefox, Safari...).
-    # Custom platform names (e.g. "Linux", "Quire") match no profile and PMS
-    # answers 400 "unable to find a matching profile". Override the platform
-    # for this request only — verified against PMS 1.43.3.
     headers["X-Plex-Platform"] = "Chrome"
 
-    # Native Mojo query params → URL query string (percent-encoded).
     var params = Dict[String, String]()
     params["path"] = track_path
     params["protocol"] = "http"
@@ -1167,7 +1099,6 @@ def get_playback_decision(
     params["musicBitrate"] = "256"
     params["peakBitrate"] = "256"
     # mediaIndex/partIndex are required for the decision to resolve at all;
-    # without them PMS 400s regardless of headers.
     params["mediaIndex"] = "0"
     params["partIndex"] = "0"
     var query = String()
@@ -1187,12 +1118,21 @@ def get_playback_decision(
         return PlaybackDecision()
 
     var container = _container_of(data^)
+
+    # Decision parsing: the music universal/decision endpoint encodes the
+    # verdict twice — root-level *DecisionCode attributes (only present on
+    # non-direct responses, e.g. directPlayDecisionCode=3000 when direct
+    # play was explicitly denied) and a part-level `decision` attribute
+    # ("directplay" / "transcode") on the selected part. The part-level
+    # attribute is the only signal present on a successful direct play, so
+    # it is authoritative; root codes are the fallback.
     var general_code = _vint(container, "generalDecisionCode")
     var direct_play_code = _vint(container, "directPlayDecisionCode")
     var transcode_code = _vint(container, "transcodeDecisionCode")
 
     var stream_url = ""
     var is_direct = direct_play_code == 1000
+    var part_decision = ""
 
     var metadata_list = _vitems(container, "Metadata", alt="Track")
 
@@ -1210,8 +1150,6 @@ def get_playback_decision(
 
             var parts = _vitems(selected_media, "Part")
             if len(parts) > 0:
-                # First part flagged selected (or carrying the decision
-                # attribute), else the first part.
                 var selected_part = parts[0].copy()
                 for i in range(len(parts)):
                     if _vtruthy(parts[i], "selected") or _has(
@@ -1225,11 +1163,17 @@ def get_playback_decision(
                     "http"
                 ):
                     stream_url = server_url + stream_url
+                part_decision = _vstr(selected_part, "decision")
+
+    is_direct = is_direct or part_decision == "directplay"
 
     var decision_code = general_code
     if decision_code == 0:
         if is_direct:
-            decision_code = direct_play_code
+            if direct_play_code == 0:
+                decision_code = 1000
+            else:
+                decision_code = direct_play_code
         else:
             decision_code = transcode_code
 
@@ -1246,9 +1190,9 @@ def clear_playback_cache():
     pass
 
 
-# ---------------------------------------------------------------------------
+# -------------------------------------------------
 # Play queue & progress
-# ---------------------------------------------------------------------------
+# -------------------------------------------------
 
 
 def start_play_queue(
@@ -1277,9 +1221,6 @@ def start_play_queue(
     params["own"] = "1"
     params["includeChapters"] = "1"
 
-    # Plex rejects form-encoded POST bodies on /playQueues with 400 —
-    # parameters must travel in the query string (verified against a live
-    # server: body POST -> 400, query-string POST -> 200 with play queue).
     var query = String()
     var first = True
     for entry in params.items():
@@ -1297,15 +1238,10 @@ def start_play_queue(
     except:
         return PlayQueueResult()
 
-    # The response root is a typed <PlayQueue> element carrying the queue
-    # ids as attributes; unwrap a MediaContainer should one wrap it.
     var pq = _container_of(data^, key="PlayQueue")
     var pq_id = _vint(pq, "playQueueID")
     var selected_item_id = _vint(pq, "playQueueSelectedItemID")
 
-    # Queue items are the media elements themselves (Track for audio),
-    # with playQueueItemID riding as an attribute — same shape
-    # python-plexapi parses.
     var metadata = _vitems(pq, "Track", alt="Metadata")
     if len(metadata) == 0:
         metadata = _vitems(pq, "PlayQueueItem")
@@ -1401,9 +1337,9 @@ def mark_unwatched(
         return False
 
 
-# ---------------------------------------------------------------------------
+# ----------------------------------------------------
 # Audio download
-# ---------------------------------------------------------------------------
+# ----------------------------------------------------
 
 comptime _AUDIO_DIR = "/tmp/quire/audio"
 
@@ -1440,12 +1376,6 @@ def load_cached_cover(
 
     Cache misses are normal (first view); errors are swallowed so a broken
     cache file can never block rendering — we just re-fetch.
-
-    Reads via native Path.read_bytes() — no Python file IO on the draw
-    path (the file may be tens of KB; the Python `open` round-trip cost a
-    full interpreter bootstrapping per call). read_bytes() already yields
-    the owned List[UInt8] the caller expects — returned as-is, with none
-    of the per-byte re-copy the old hand loop did.
     """
     var path_str = _cover_cache_path(rating_key, width, height)
     var p = Path(path_str)
@@ -1461,11 +1391,7 @@ def load_cached_cover(
 def save_cached_cover(
     rating_key: String, width: Int, height: Int, data: List[UInt8]
 ) -> None:
-    """Persist raw cover bytes to the cache. Best-effort: failures print
-    but never raise — a failed cache write just means a re-fetch later.
-
-    Writes via native Path.write_bytes() (one syscall-shaped call, no
-    Python file object)."""
+    """Persist raw cover bytes to the cache."""
     if data.byte_length() == 0:
         return
     try:
@@ -1486,9 +1412,8 @@ def download_track(
     """Stream-download a track from Plex to the local audio cache.
 
     The transfer runs entirely in Python (httpx client.stream → file) in
-    64 KiB chunks, so large files never enter Mojo memory. The file is
-    saved with its source extension; playback accepts every format ffmpeg
-    decodes, so no conversion step exists. Returns the local file path on
+    64 KiB chunks, so large files never enter Mojo memory.
+    Returns the local file path on
     success, or empty string on failure.
     """
     if track_path.byte_length() == 0:
@@ -1517,13 +1442,12 @@ def download_track(
                 tmp_path,
             )
         )
-        var src_ext = _ext_from_content_type(content_type)
+        var src_ext = _ext_from_content_type(content_type, url)
         var dst_path = audio_dir + "/" + book_id + src_ext
         _mojo_rename(tmp_path, dst_path)
         return dst_path
 
     except e:
-        # Clean up the partial download so the next attempt starts fresh.
         var tmp_path = get_audio_cache_dir() + "/.part-" + book_id
         try:
             remove(Path(tmp_path))
@@ -1533,10 +1457,14 @@ def download_track(
         return ""
 
 
-def _ext_from_content_type(content_type: String) raises -> String:
-    """Map HTTP Content-Type to a file."""
-    # Strip content-type parameters (e.g. "audio/mp4; charset=utf-8" -> "audio/mp4").
-    # Mojo-native: String.split(";") returns List[StringSlice]; take [0].
+def _ext_from_content_type(content_type: String, url: String) raises -> String:
+    """Map HTTP Content-Type (and the URL's own extension) to a file.
+
+    Plex serves part files as `application/octet-stream` (an mka download
+    never says "audio/*"), so the URL's trailing extension is the
+    authoritative fallback before the mp3 default.
+
+    Returns a leading-dot extension."""
     var parts = content_type.split(";")
     var ct = String(parts[0]).strip().lower()
 
@@ -1558,12 +1486,31 @@ def _ext_from_content_type(content_type: String) raises -> String:
         return ".wav"
     if ct == "audio/flac" or ct == "audio/x-flac":
         return ".flac"
+    if ct == "audio/x-matroska" or ct == "video/x-matroska":
+        return ".mka"
+
+    # Generic/unknown content type: trust the URL's own extension when it
+    # is a known audio one (e.g. .../file.mka streamed as octet-stream).
+    var known = audio_cache_extensions()
+    var url_lower = url.strip().lower()
+    var dot = url_lower.rfind(".")
+    if dot >= 0:
+        for i in range(len(known)):
+            var ext = String(".") + known[i]
+            var tail = url_lower[byte=dot:]
+            if tail.byte_length() >= ext.byte_length() and tail.startswith(
+                ext
+            ):
+                return ext
+
+    # ffmpeg sniffs the container regardless of extension; the mp3 name is
+    # only the legacy last-resort guess.
     return ".mp3"
 
 
-# ---------------------------------------------------------------------------
+# ----------------------------------------------
 # Thumbnail URLs
-# ---------------------------------------------------------------------------
+# ----------------------------------------------
 
 
 def get_thumbnail_url(
@@ -1591,8 +1538,6 @@ def fetch_thumbnail(url: String) raises -> List[UInt8]:
 
     Byte transfer uses the bulk hex path: resp.content.hex() crosses the
     Python boundary ONCE as a String, then Mojo parses 2 hex chars per byte
-    — ~10x faster than per-byte UInt8(py=resp.content[i]) round-trips, and
-    deterministic (the ctypes from_buffer route races the GC).
     """
     try:
         var httpx = _httpx_module()
@@ -1605,8 +1550,6 @@ def fetch_thumbnail(url: String) raises -> List[UInt8]:
         )
         resp.raise_for_status()
 
-        # handle conversions here, so ui can stay pure mojo
-        # should make this easier to swap to mojo http
         var data_len = Int(py=len(resp.content))
         if data_len == 0:
             return List[UInt8]()
@@ -1621,6 +1564,5 @@ def fetch_thumbnail(url: String) raises -> List[UInt8]:
             bytes_data.append(UInt8(hi * 16 + lo))
         return bytes_data^
     except e:
-        # DIAGNOSTIC: surface why thumbnail fetches fail.
         print("fetch_thumbnail error:", e)
         return List[UInt8]()

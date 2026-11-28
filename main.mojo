@@ -49,26 +49,16 @@ from ui.player_screen import PlayerScreen, OVERLAY_NONE
 from ui.selection_screen import SelectionScreen
 from ui.settings_screen import SettingsScreen
 
-# ---------------------------------------------------------------------------
-
+# ------------------------------------
 comptime SCREEN_W = 1200  # Default window width (logical pixels)
 comptime SCREEN_H = 1000  # Default window height (logical pixels)
-
-# ---------------------------------------------------------------------------
-# Main entry point
-# ---------------------------------------------------------------------------
 
 
 def _eprint(s: String):
     """Unbuffered teardown breadcrumb: crash-safe direct write to fd 2.
 
     print()/logger go through block-buffered stdout; when a segfault kills
-    the process mid-teardown, buffered lines vanish — which made the
-    earlier breadcrumbs lie about how far teardown got. Goes through
-    writev(2): the plain write symbol collides with a stdlib declaration
-    (the same trap as gamepad open→open64); writev is one atomic write.
-    The iovec is a raw (base, len) word pair — struct iovec layout on
-    x86_64 (void* + size_t), built as two stack Ints."""
+    the process mid-teardown, buffered lines vanish"""
     var mut_s = s
     var addr = Int(mut_s.as_c_string_span().ptr())
     var iov = stack_allocation[2, Int]()
@@ -78,9 +68,6 @@ def _eprint(s: String):
 
 
 def main() raises:
-    # Audio is handled by the native AudioBackend (pa_simple via libpulse);
-    # it creates/destroys its own device connection per stream. Nothing to
-    # initialize here.
     var logger = Logger[LOG_LEVEL]()
 
     logger.info("opening window")
@@ -94,15 +81,9 @@ def main() raises:
     var ascii = AsciiTable()
     ascii.init()
 
-    # Load glyph atlases at the ladder sizes (FreeType shim), baked
-    # directly into a heap box. UIContext holds a raw pointer; FontSet
-    # value copies double-freed the shared atlas mask/List pointers
-    # (TCMalloc crash on frame 1), so copies are avoided entirely.
     var dpi_for_bake = 1.0  # wl_shm buffer is physical px; scale == 1 for now
     var fonts_box = alloc(Layout[FontSet](count=1)).unsafe_leak()
-    fonts_box.unsafe_write(
-        FontSet()
-    )  # first-time init: alloc gives uninitialized memory; ptr[i]= destroys old pointee first
+    fonts_box.unsafe_write(FontSet())
     logger.info("fonts load...")
     fonts_box[unsafe_offset=0].load(
         "assets/CaskaydiaCoveNerdFontMono-Regular.ttf", dpi_for_bake
@@ -112,8 +93,6 @@ def main() raises:
     # Load user font multiplier from config (1.0 = default size)
     var font_multiplier = Float64(1.0)
     var keybinds = Dict[String, List[List[Int]]]()
-    # String-form keybinds kept for the settings screen editor (action ->
-    # key-name strings). The resolved Int combos above feed UIContext.
     var cfg_keybinds = Dict[String, List[String]]()
     try:
         var cfg = load_config()
@@ -125,7 +104,6 @@ def main() raises:
         # Resolve config keybind specs to keycode combos. Each spec like
         # "KEY_LEFT_SHIFT+KEY_LEFT" becomes [340, 263]. A single key like
         # "KEY_SPACE" becomes [32]. Unknown keys yield an empty combo
-        # (treated as "no keybind" by UIContext.check_keybind).
         for entry in cfg.keybinds.items():
             var combos = List[List[Int]]()
             for spec in entry.value:
@@ -135,8 +113,6 @@ def main() raises:
     except:
         logger.warning("failed to load config")
 
-    # Fallback: if config load failed or saved config had no keybinds,
-    # populate with defaults so input works on first run / after corruption.
     if len(keybinds) == 0:
         var defaults = Config()
         font_multiplier = defaults.font_multiplier
@@ -159,14 +135,6 @@ def main() raises:
     var was_logged_in = False
 
     # --- Try to restore saved session ---
-    # If we have a valid saved config, skip login and go directly to library.
-    #
-    # Offline precedence: the saved session is restored even when the
-    # server is unreachable — config.json + the sidecar store are enough
-    # to run the library fully offline. The test is a SHORT-timeout
-    # identity probe (~2.5s, not test_server's 30s scalar) and a failed
-    # probe only flags the session offline (see PlexSession.offline);
-    # the first-frame transition then loads sidecars immediately.
     try:
         var saved = load_config()
         var saved_token = saved.account_token
@@ -206,17 +174,10 @@ def main() raises:
             app_state.username = saved.username
             app_state.logged_in = True
             if not server_ok:
-                # Probe failed — flag the session; load_data short-circuits
-                # to the sidecar store until a re-probe succeeds. Token/url
-                # assignment above mirrors the reachable case exactly.
                 app_state.mark_offline()
 
-            # was_logged_in stays False so the transition logic fires
-            # on the first frame (loads library data)
             screen.current = 1  # Skip to library screen
 
-            # Populate SelectionScreen with saved server/library data
-            # so the back button from Library goes to a populated screen
             var saved_server = ServerItem()
             saved_server.name = app_state.server_name
             saved_server.url = app_state.server_url
@@ -246,10 +207,6 @@ def main() raises:
 
     var prev_time = perf_counter()
 
-    # Heap boxes the facade borrows (pointers must stay valid for the whole
-    # run, so allocate once — never per-frame). Canvas is constructed
-    # IN PLACE in its box — Canvas.copy() was implicated in the TCMalloc
-    # double-free crashes.
     var canvas_box = alloc(Layout[Canvas](count=1)).unsafe_leak()
     canvas_box.unsafe_write(
         Canvas(
@@ -259,9 +216,7 @@ def main() raises:
     var state_box = alloc(Layout[WindowInput](count=1)).unsafe_leak()
     state_box.unsafe_write(win.input.copy())
 
-    # Gamepad: evdev reader thread (hhd virtual "Xbox Elite" or any pad with
-    # a dpad). Heap-boxed; UIContext reads it through a raw pointer. If the
-    # user has no pad, open() returns False and the UI treats gamepad binds
+    # If the user has no pad, open() returns False and the UI treats gamepad binds
     # as inert.
     var pad = Gamepad()
     var pad_ok = pad.open()
@@ -270,9 +225,7 @@ def main() raises:
     var pad_box = alloc(Layout[Gamepad](count=1)).unsafe_leak()
     pad_box.unsafe_write(pad^)
 
-    # Spatial navigation state (gamepad dpad + arrow keys): heap-boxed,
-    # same pattern as the boxes above (the engine needs cross-frame rect
-    # memory; UIContext is rebuilt every frame and borrows the box).
+    # Spatial navigation
     var nav_box = alloc(Layout[NavState](count=1)).unsafe_leak()
     nav_box.unsafe_write(NavState())
 
@@ -286,16 +239,7 @@ def main() raises:
         var dt = now - prev_time
         prev_time = now
 
-        # --- Input handling ---
-
-        # IMUI handles clicks inside each screen's draw() method — no
-        # separate click dispatch is needed. Keyboard routing below only
-        # covers retained-state paths (search typing).
-
-        # --- Pagination requests from the library screen ---
-        # draw() sets next_page_requested/prev_page_requested; we re-fetch
-        # here (outside the render loop) so the network call doesn't block
-        # mid-draw.
+        # Pagination
         if screen.current == 1:
             if library.next_page_requested:
                 library.next_page_requested = False
@@ -313,11 +257,7 @@ def main() raises:
                     except:
                         pass
 
-            # --- One-time sidecar backfill (offline-library completeness) ---
-            # The library raises sync_requested when the server is online
-            # and backfill hasn't happened this session. Backfilling writes
-            # sidecars for audio-on-disk books the store predates; a reload
-            # then includes them as fully-searchable offline rows.
+            # --- One-time sidecar backfill
             if library.sync_requested:
                 library.sync_requested = False
                 try:
@@ -329,7 +269,6 @@ def main() raises:
                             backfilled,
                             " sidecars",
                         )
-                        # Bring the new offline rows into this load.
                         try:
                             library.load_data(app_state)
                         except:
@@ -337,10 +276,7 @@ def main() raises:
                 except e:
                     print("[Quire] sidecar backfill failed: " + String(e))
 
-            # --- Download (SAVE) request from the library screen ---
-            # Fetches the book's track list then streams the file into the
-            # audio cache. Runs outside the render loop: both network calls
-            # block, so the UI must not be mid-draw.
+            # Download
             if library.download_requested:
                 library.download_requested = False
                 var dl_idx = library.download_book_index
@@ -374,23 +310,15 @@ def main() raises:
                                     "Saved: " + dl_book.title
                                 )
                                 library.status_color = GREEN
-                                # Refresh the badge memo: the row renders
-                                # its DOWNLOADED tag from this dict, and a
-                                # stale False would hide a fresh save.
                                 library.downloaded_cache[
                                     dl_book.rating_key
                                 ] = True
-                                # Persist the offline sidecar: title/
-                                # author/thumb/etc. so the library can
-                                # show this book with no server at all.
                                 try:
                                     var now_ms = Int(
                                         perf_counter()
                                     )  # monotonic; only ordering matters
                                     var meta = from_card(dl_book, now_ms)
                                     save_book_metadata(meta)
-                                    # Pin the fresh download onto the head
-                                    # of the current list right away.
                                     library.pinned_books.insert(
                                         0, meta.to_card()
                                     )
@@ -399,8 +327,6 @@ def main() raises:
                                         "[Quire] sidecar save failed: ",
                                         e,
                                     )
-                                # Hoist the fresh download immediately —
-                                # same ordering pass as a page reload.
                                 try:
                                     library._sort_books_for_display()
                                 except:
@@ -419,27 +345,17 @@ def main() raises:
                         library.status_message = "Download error: " + String(e)
                         library.status_color = ERROR_COLOR
 
-            # --- Delete request from the library screen ---
-            # Frees the book's local copy (sidecar + audio cache files).
-            # Filesystem-only: no network, but still handled outside the
-            # render loop (mirrors the SAVE request above) so draw() stays
-            # non-blocking.
+            # Delete saved, non-blocking.
             if library.delete_requested:
                 library.delete_requested = False
                 var del_idx = library.delete_book_index
                 library.delete_book_index = -1
                 if del_idx >= 0 and del_idx < len(library.books):
                     var del_book = library.books[del_idx]
-                    # delete_saved_book swallows per-file failures itself
-                    # (never raises); its return value reports whether
-                    # anything was actually on disk.
                     var removed = delete_saved_book(
                         del_book.rating_key, get_audio_cache_dir()
                     )
                     if removed:
-                        # Refresh the badge memo so the row flips back to
-                        # SAVE this frame, and drop the card from the pinned
-                        # head (a deleted book isn't "recently saved" anymore).
                         library.downloaded_cache[del_book.rating_key] = False
                         var kept = List[PlexBookCard]()
                         for j in range(len(library.pinned_books)):
@@ -461,10 +377,7 @@ def main() raises:
                         )
                         library.status_color = ERROR_COLOR
 
-            # --- Server-side search request from the library screen ---
-            # draw() sets search_query_requested + pending_search_query when
-            # the search bar text changes; run the query here so the network
-            # call doesn't block mid-draw.
+            # Server-side search
             if library.search_query_requested:
                 library.search_query_requested = False
                 var query = library.pending_search_query
@@ -473,12 +386,6 @@ def main() raises:
                 except:
                     pass
 
-        # --- Library-list request from the selection screen ---
-        # draw() sets libraries_requested when a server card is picked; run
-        # the get_libraries fetch here (outside the render loop — mirror of
-        # search_query_requested above) so the network call doesn't block
-        # mid-draw. Failures land in the selection screen's status line
-        # (load_libraries guards internally).
         if screen.current == 3:
             if selection.libraries_requested:
                 selection.libraries_requested = False
@@ -487,11 +394,7 @@ def main() raises:
                 except:
                     pass
 
-        # --- Settings screen save / reset requests ---
-        # draw() sets save_requested / reset_requested; we persist (or
-        # restore defaults) here, outside the render loop. On save, the
-        # resolved keybind combos and font_multiplier are rebuilt so the
-        # change takes effect this session.
+        # Settings screen
         if screen.current == 4:
             if settings.reset_requested:
                 settings.reset_requested = False
@@ -519,7 +422,6 @@ def main() raises:
                     for spec in entry.value:
                         combos.append(key_combo(spec))
                     keybinds[entry.key] = combos^
-                # Persist to config file (best-effort).
                 try:
                     var cfg = load_config().copy()
                     cfg.font_multiplier = font_multiplier
@@ -532,11 +434,7 @@ def main() raises:
                     settings.status_message = "Save failed"
                     settings.status_color = ERROR_COLOR
 
-        # Escape key — navigation (frame's queued key events, press edge)
-        # NOTE: library (1) has no escape-back on purpose — the Selection
-        # screen is reachable only via the Settings screen's SELECT LIBRARY
-        # button, so a stray Esc can't bounce the user out of the library.
-        # Gamepad B (RIGHT_FACE_RIGHT, the back_button bind) mirrors Esc.
+        # back
         var back_now = win.input.frame_key_pressed(KEY_ESCAPE)
         if (
             not back_now
@@ -548,8 +446,6 @@ def main() raises:
         if back_now:
             if screen.current == 3:
                 if selection.phase == 1:
-                    # Mirror the selection screen's BACK click: lift back
-                    # to the server list, not out to login.
                     selection.phase = 0
                     selection.selected_library_idx = -1
                     selection.libraries = List[LibraryItem]()
@@ -557,10 +453,8 @@ def main() raises:
                     selection.status_message = "Select a server"
                     selection.status_color = TEXT_DIM
                 else:
-                    # Selection screen: back to login
                     screen.current = 0
             elif screen.current == 2:
-                # Player → Library, stop audio
                 player.stop_and_unload_stream()
                 screen.current = 1
             elif screen.current == 4:
@@ -570,10 +464,6 @@ def main() raises:
         # --- Auth complete → Selection screen transition ---
         if login.auth_complete and screen.current == 0:
             screen.current = 3  # SelectionScreen
-            # Guarded: get_servers is the one unguarded network call in
-            # the frame loop — offline it raised straight through and
-            # killed the process. Failures land in the selection screen's
-            # status line (same error-string shape as load_servers').
             var fetch_ok = False
             var servers = List[ServerItem]()
             try:
@@ -679,13 +569,6 @@ def main() raises:
             library.play_book_index = -1
 
         # --- Rendering ---
-        # Build the per-frame UI context: captures mouse, dt, fonts, and
-        # computes ui_scale from window size + DPI. All screens use design
-        # UIContext borrows the heap-boxed Canvas + InputState (main owns the
-        # backing storage; the facade only holds raw pointers for the frame).
-        # Boxes are allocated ONCE (loop-invariant); only the InputState
-        # mirror is refreshed per frame. Copying Canvas/FontSet every frame
-        # leaked heap blocks and (worse) shared atlas masks got freed twice.
         state_box.unsafe_write(win.input.copy())
 
         # Double-buffering: present() swaps frame/back roles when it commits.
@@ -696,8 +579,6 @@ def main() raises:
             win.pixels(), win.frame.width, win.frame.height, win.frame.stride
         )
 
-        # Compositor requested a new size: rebuild the framebuffer + canvas
-        # (the UI scale recalculator derives from the UIContext ctor below).
         if win.pending_resize:
             var rw = win.pending_resize_w
             var rh = win.pending_resize_h
@@ -729,24 +610,15 @@ def main() raises:
             Optional[Pointer[Gamepad, MutUntrackedOrigin]](pad_box),
             Optional[Pointer[NavState, MutUntrackedOrigin]](nav_box),
             screen.current,
-            # Rebind capture owns the pad while the settings screen waits
-            # for a button (nav must not eat the press being captured).
             not (
                 screen.current == 4
                 and settings.rebinding_action.byte_length() > 0
             ),
-            # The player screen's base layout owns left/right for the ±30s
-            # seeks; overlays (chapter drawer / popovers) hand them back.
             screen.current != 2 or player.overlay_mode != OVERLAY_NONE,
         )
 
-        # Library search input consumes keystrokes via the UI context.
         library.handle_keyboard(ui, ascii)
 
-        # Login Enter-to-connect runs AFTER the UI context consumed the
-        # frame's nav edges: a dpad/gamepad-focused connect button must
-        # not double-fire the OAuth flow (its activation fires at draw
-        # time), so plain-Enter only connects when nothing is focused.
         if screen.current == 0:
             login.handle_keyboard(
                 win.input.frame_key_pressed(KEY_ENTER)
@@ -758,11 +630,6 @@ def main() raises:
             BG_GRADIENT_TOP, BG_GRADIENT_BOTTOM
         )
 
-        # Per-frame playback update runs on EVERY screen: the now-playing
-        # bar on the library screen controls playback, so the ffmpeg pipe
-        # must keep being pumped (PCM feed + time advance) even while the
-        # player screen isn't visible — otherwise pressing play there
-        # spawns a stream but no audio ever flows.
         player.update_playback(dt)
         if player.is_playing:
             player.progress_sync_timer = player.progress_sync_timer + dt
@@ -787,7 +654,6 @@ def main() raises:
                 BG_GRADIENT_TOP, BG_GRADIENT_BOTTOM
             )
             # Wheel scroll drives the chapter drawer when it is open
-            # (handle_scroll no-ops otherwise); consume the accumulated delta.
             if win.input.wheel_delta != 0.0:
                 player.handle_scroll(Float32(win.input.wheel_delta), Int(cur_h))
                 win.input.wheel_delta = 0.0
@@ -817,17 +683,10 @@ def main() raises:
 
         win.present()
 
-        # Lazy cover fetch — deliberately AFTER present: the fetch (HTTP
-        # timeout, disk read, imdecode) can stall the NEXT frame's input
-        # processing, but it no longer delays this frame's presentation.
-        # draw() queued the visible rows + the now-playing art above; the
-        # blit of already-decoded covers still happens in the row loop.
-        # Library-screen parity: only library.draw() fetched before.
+        # Lazy cover fetch
         if screen.current == 1:
             library._fetch_next_cover(app_state, player)
 
-        # Clear the gamepad pressed-edge mask (edge true for exactly one
-        # frame, mirroring the keyboard pending_clear model).
         pad_box[unsafe_offset=0].end_frame()
 
         # Compositor event pump; False = close requested.
@@ -846,30 +705,12 @@ def main() raises:
     _eprint("[td] fonts unloaded\n")
 
     # Clear the keybind dictionaries BEFORE scope-exit deinits run.
-    #
-    # Their List[String]/List[List[Int]] values share COW storage with
-    # copies held by Config values (save_config) and SettingsScreen
-    # (load_from_config). Letting the implicit deinits release that shared
-    # storage on this toolchain segfaults in List.__deinit__ at scope exit
-    # (X-button close → same crash every time). Explicitly emptying the
-    # dicts here releases main's references first, leaving a single owner
-    # per allocation — the same "control the teardown" rule the heap-boxed
-    # Canvas/FontSet already follow above.
     library.clear_teardown()
     settings.clear_keybinds()
     cfg_keybinds.clear()
     keybinds.clear()
     _eprint("[td] containers cleared\n")
 
-    # Everything the OS must not inherit is closed; every container whose
-    # implicit deinit has shown itself unsafe (or whose identity is
-    # unclear through inlining) has been explicitly released. Whatever
-    # remains in main's frame — screens' remaining List[String] state,
-    # COW-shared Config copies, the Python interop runtime — still segfaults
-    # in List.__deinit__ when the frame unwinds. All real resources
-    # ( Wayland, audio, file descriptors, fonts) are already released, so
-    # the remaining teardown is pure memory hygiene at process exit: let
-    # the kernel reclaim it. _exit skips the unwind entirely; the exit code
-    # 0 preserves the app's success semantics.
+    # Everything the OS must not inherit is closed
     _eprint("[td] clean exit\n")
     _ = external_call["_exit", NoneType](0)

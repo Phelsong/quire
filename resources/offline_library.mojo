@@ -5,12 +5,6 @@ library screen can render downloaded books with NO server connection.
 Sidecars live in ~/.config/quire/saved/<rating_key>.toml and mirror the
 PlexBookCard listing fields plus a saved_at stamp (ordering).
 
-Serialization is hand-rolled TOML (resources.minitoml) — the JSON
-dependency (emberjson/emberserde) is gone; pre-TOML .json sidecars are
-skipped by the reader (they self-clean on delete).
-
-conversion to/from PlexBookCard
-lives here so callers never touch raw fields.
 """
 
 from resources.minitoml import TomlDoc, TomlSection, parse_toml, utf8_string
@@ -19,6 +13,7 @@ from std.os import makedirs, path, listdir, remove
 from std.pathlib import Path
 
 from resources.plex_objects import PlexBookCard
+from functions.helpers import audio_cache_extensions
 
 
 comptime SAVED_DIR = "~/.config/quire/saved"
@@ -144,8 +139,6 @@ def save_book_metadata(mut meta: SavedBookMetadata) raises:
     var dir_path = Path(_saved_dir())
     makedirs(dir_path, exist_ok=True)
 
-    # A fresh download starts unlistened; progress accrues via
-    # update_saved_progress as the user listens.
     meta.view_offset_ms = 0
     var payload = _sidecar_toml(meta)
     var out_path = dir_path / (meta.rating_key + ".toml")
@@ -156,11 +149,7 @@ def load_saved_books() -> List[SavedBookMetadata]:
     """Load every sidecar in the saved dir, newest download first.
 
     The offline rows must mirror "most recently saved first" so a library
-    opened with no server still leads with what you grabbed last. Corrupt
-    sidecars are skipped silently — one bad file must never take down the
-    offline library. Directory absence (nothing ever saved) is normal and
-    returns an empty list, not an error. Legacy .json sidecars (pre-TOML
-    store) are skipped."""
+    opened with no server still leads with what you grabbed last"""
     var out = List[SavedBookMetadata]()
     var dir_path = Path(_saved_dir())
     if not path.exists(dir_path):
@@ -224,8 +213,7 @@ def downloaded_rating_keys(audio_dir: String) -> List[String]:
     """Rating keys (file stems) with a cached audio file in `audio_dir`.
 
     The directory listing is the ground truth for "what can play offline"
-    — it covers downloads made before the sidecar store existed (which
-    have audio but no metadata yet) without asking the server."""
+    """
     var out = List[String]()
     var dir_path = Path(audio_dir)
     if not path.exists(dir_path):
@@ -237,27 +225,15 @@ def downloaded_rating_keys(audio_dir: String) -> List[String]:
     except:
         return out^
 
-    var extensions = List[String]()
-    extensions.append(".mp3")
-    extensions.append(".ogg")
-    extensions.append(".wav")
-    extensions.append(".m4b")
-    extensions.append(".m4a")
-    extensions.append(".aac")
-    extensions.append(".flac")
-
+    var extensions = audio_cache_extensions()
     for i in range(len(names)):
         var name = String(names[i])
         var dot = name.rfind(".")
         if dot <= 0:
-            continue  # no extension (or dotfile) — not a cache file
-        # ends_with costs O(affix) in 1.2; the arm buys a cheap membership
-        # test, and the stem is a prefix slice (rating keys are numeric, so
-        # byte index == codepoint index here).
+            continue  # no extension (or dotfile)
+
         for e in range(len(extensions)):
-            if name.endswith(extensions[e]):
-                # Prefix slice up to the dot; rating keys are numeric, so
-                # byte index == codepoint index here.
+            if name.endswith("." + extensions[e]):
                 var stem = String(name[byte=0:dot])
                 if stem.byte_length() > 0:
                     out.append(stem^)
@@ -272,9 +248,7 @@ def delete_saved_book(rating_key: String, audio_dir: String) -> Bool:
     key.
 
     Returns True when at least one file was removed; False means the book
-    was already gone (nothing saved, or a previous delete raced this one).
-    Per-file failures are swallowed: one unremovable file must never
-    block deleting the rest."""
+    was already gone"""
     var anything_removed = False
 
     var sidecar_path = Path(_saved_dir()) / (rating_key + ".toml")
@@ -285,18 +259,10 @@ def delete_saved_book(rating_key: String, audio_dir: String) -> Bool:
         except e:
             print("[Quire] delete sidecar failed: " + String(e))
 
-    var extensions = List[String]()
-    extensions.append(".mp3")
-    extensions.append(".ogg")
-    extensions.append(".wav")
-    extensions.append(".m4b")
-    extensions.append(".m4a")
-    extensions.append(".aac")
-    extensions.append(".flac")
-
+    var extensions = audio_cache_extensions()
     var audio_path = Path(audio_dir)
     for i in range(len(extensions)):
-        var candidate = audio_path / (rating_key + String(extensions[i]))
+        var candidate = audio_path / (rating_key + "." + String(extensions[i]))
         if path.exists(candidate):
             try:
                 remove(candidate)
@@ -308,10 +274,8 @@ def delete_saved_book(rating_key: String, audio_dir: String) -> Bool:
 
 
 def update_saved_progress(rating_key: String, position_ms: Int) raises:
-    """Refresh one sidecar's view_offset (called when playback stops).
-
-    Keeps the offline library's resume point current without a server.
-    Skips silently when the sidecar doesn't exist (book not downloaded)."""
+    """Refresh one sidecar's view_offset
+    Keeps the offline library's resume point current without a server."""
     var file_path = Path(_saved_dir()) / (rating_key + ".toml")
     if not path.exists(file_path):
         return
@@ -328,11 +292,7 @@ def update_saved_progress(rating_key: String, position_ms: Int) raises:
 
 
 def matches_saved_query(meta: SavedBookMetadata, query: String) -> Bool:
-    """Case-insensitive title/author substring match for offline search.
-
-    The pure half of the offline search (testable without sidecar files).
-    Lowers the query itself — callers cannot misfeed an unlowered needle.
-    An empty query never matches: "" means "clear search", not "match all"."""
+    """Case-insensitive title/author substring match for offline search."""
     var query_lower = query.lower()
     if query_lower.byte_length() == 0:
         return False
@@ -344,10 +304,7 @@ def matches_saved_query(meta: SavedBookMetadata, query: String) -> Bool:
 def search_saved_books(query: String) -> List[PlexBookCard]:
     """Offline search: filter the sidecar store by title/author substring.
 
-    Used by the library screen when the server is unreachable (known-
-    offline session or a failed server search). Order is preserved from
-    load_saved_books (newest download first), mirroring the offline
-    library view. An empty query returns no matches ("clear" semantics)."""
+    An empty query returns no matches  ."""
     var out = List[PlexBookCard]()
     if query.byte_length() == 0:
         return out^

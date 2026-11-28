@@ -17,7 +17,6 @@ button code (which share the 0-17 range with keyboard keys).
 comptime GAMEPAD_SENTINEL = 10000
 
 # --- Key constants (GLFW keycodes)
-# --- these replace; stored keybind configs stay valid across the swap)
 comptime KEY_NULL = 0
 comptime KEY_APOSTROPHE = 39
 comptime KEY_COMMA = 44
@@ -129,7 +128,7 @@ comptime KEY_MENU = 5
 comptime KEY_VOLUME_UP = 24
 comptime KEY_VOLUME_DOWN = 25
 
-# --- Gamepad button constants (GamepadButton enum values) ---
+# --- Gamepad button constants
 comptime GAMEPAD_BUTTON_UNKNOWN = 0
 comptime GAMEPAD_BUTTON_LEFT_FACE_UP = 1
 comptime GAMEPAD_BUTTON_LEFT_FACE_RIGHT = 2
@@ -376,7 +375,7 @@ def key_code(name: String) -> Int:
         return KEY_VOLUME_UP
     elif name == "KEY_VOLUME_DOWN":
         return KEY_VOLUME_DOWN
-    # --- Gamepad buttons: resolved to GAMEPAD_SENTINEL + button code ---
+    # --- Gamepad buttons
     elif name == "GAMEPAD_BUTTON_UNKNOWN":
         return GAMEPAD_SENTINEL + GAMEPAD_BUTTON_UNKNOWN
     elif name == "GAMEPAD_BUTTON_LEFT_FACE_UP":

@@ -71,9 +71,9 @@ from resources.plex_objects import (
 from ui.widgets import TextInput, Button, Checkbox, PlexBookCard
 
 
-# ---------------------------------------------------------------------------
-# Selection screen — pick server and library (immediate-mode UI)
-# ---------------------------------------------------------------------------
+# -----------------------------
+# Selection screen
+# ---------------------------
 
 
 struct SelectionScreen:
@@ -88,11 +88,6 @@ struct SelectionScreen:
     var status_color: Color
     var scroll_offset: Float32
     var selection_complete: Bool
-    # Library-list request flag: draw() raises it when a server card is
-    # picked (the old code fetched get_libraries() mid-draw, which both
-    # crashed on an unreachable server and froze the frame for 30s).
-    # Consumed by main.mojo outside the render loop — same plumbing as
-    # the library screen's search_query_requested.
     var libraries_requested: Bool
 
     def __init__(out self, screen_w: Int, screen_h: Int):
@@ -122,7 +117,6 @@ struct SelectionScreen:
         self.status_message = "Select a server"
         self.status_color = TEXT_DIM
 
-        # Guard: no reachable servers
         if len(self.servers) == 0:
             self.status_message = "No reachable Plex server"
             self.status_color = ERROR_COLOR
@@ -138,13 +132,7 @@ struct SelectionScreen:
             return
 
     def load_libraries(mut self) raises:
-        """Fetch libraries from the selected server and populate the list.
-
-        The network call is guarded: a failure lands in the status line
-        instead of raising (it used to propagate through draw() and kill
-        the process). Callers: main.mojo consumes libraries_requested
-        outside the render loop; load_servers calls this directly (both
-        are already outside draw)."""
+        """Fetch libraries from the selected server and populate the list."""
         if self.selected_server_idx < 0 or self.selected_server_idx >= len(
             self.servers
         ):
@@ -212,19 +200,13 @@ struct SelectionScreen:
         if item_count == 0:
             return
 
-        # Design-pixel card layout constants (must match draw())
+        # Design-pixel card (must match draw())
         var card_h = 72.0
         var card_gap = 10.0
         var header_h = 65.0
-        # Use the same design-coordinate math as draw; scroll_offset is in
-        # design pixels so it stays consistent with ui_scale.
         var total_height = Float64(item_count) * (card_h + card_gap) - card_gap
         var visible_height = Float64(screen_h) / 1.0 - header_h - 30.0
 
-        # Convert scroll to design-pixel space: wheel_delta is already scaled
-        # by dpi_scale in main.mojo. We apply the design-space factor here.
-        # To keep things simple, scroll_offset is stored in screen pixels and
-        # converted in draw() via ui_scale.
         if total_height <= visible_height:
             self.scroll_offset = 0.0
             return
@@ -306,8 +288,6 @@ struct SelectionScreen:
         var scroll_design = Float64(self.scroll_offset) / Float64(ui.ui_scale)
         var list_y_design = list_top - scroll_design
 
-        # Scroll-region hint + edge scrolling for the card list (nav
-        # region 1): a held dpad walks the cards, scrolling at the edges.
         var nav_item_count = len(self.servers)
         if self.phase == 1:
             nav_item_count = len(self.libraries)
@@ -356,9 +336,6 @@ struct SelectionScreen:
                     self.selected_server_idx = i
                     self.phase = 1
                     self.scroll_offset = 0.0
-                    # No network here — draw() must never block on HTTP.
-                    # main.mojo consumes the flag next frame and runs
-                    # load_libraries() outside the render loop.
                     self.libraries_requested = True
                     ui.nav_reset()
                     ui.end_clip()

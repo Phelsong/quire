@@ -29,9 +29,9 @@ from platform.text import TextAtlas, CodepointInfo, decode_utf8
 comptime FILL_LANES = 16
 
 
-# ---------------------------------------------------------------------------
+# -----------------------------
 # Color → bytes helpers
-# ---------------------------------------------------------------------------
+# -----------------------------
 
 
 def _bgrx(c: Color) -> UInt32:
@@ -52,9 +52,9 @@ def _splat(word: UInt32) -> SIMD[DType.uint32, FILL_LANES]:
     return splat
 
 
-# ---------------------------------------------------------------------------
+# --------------------------------
 # Canvas
-# ---------------------------------------------------------------------------
+# --------------------------------
 
 
 struct ScissorEntry(Copyable, ImplicitlyCopyable, Movable):
@@ -80,8 +80,7 @@ struct Canvas(Copyable, Movable):
     var height: Int
     var stride: Int
 
-    # scissor clip stack — one List of ScissorEntry instead of four parallel
-    # Int lists, so a Canvas copy is one shallow COW List copy (not 4 rebuilds)
+    # scissor clip stack
     var clip_stack: List[ScissorEntry]
 
     def __init__(
@@ -105,9 +104,9 @@ struct Canvas(Copyable, Movable):
         # COW shallow copy: entries are shared until one side mutates.
         self.clip_stack = existing.clip_stack.copy()
 
-    # ------------------------------------------------------------------
+    # ----------------------------
     # clipping
-    # ---------------------------------------------------------------------------
+    # ----------------------------
 
     def begin_clip(mut self, x: Int, y: Int, w: Int, h: Int):
         """Intersect with the current clip and push (scissor semantics)."""
@@ -154,9 +153,9 @@ struct Canvas(Copyable, Movable):
             return full
         return self.clip_stack[len(self.clip_stack) - 1]
 
-    # ------------------------------------------------------------------
+    # ---------------------------
     # fills
-    # ---------------------------------------------------------------------------
+    # ---------------------------
 
     def clear(mut self, c: Color):
         self.fill_rect(0.0, 0.0, Float64(self.width), Float64(self.height), c)
@@ -286,9 +285,9 @@ struct Canvas(Copyable, Movable):
             )
             self._fill_rows(x0, x1, yy, yy + 1, row_color)
 
-    # ------------------------------------------------------------------
-    # rounded rects (solid + outline)
-    # ---------------------------------------------------------------------------
+    # ---------------------------
+    # rounded rects
+    # ---------------------------
 
     def fill_rect_rounded(
         mut self,
@@ -451,9 +450,9 @@ struct Canvas(Copyable, Movable):
                 if rx1 > hole_x1:
                     self._fill_rows(hole_x1, rx1, yy, yy + 1, c)
 
-    # ------------------------------------------------------------------
+    # ---------------------------
     # blits
-    # ---------------------------------------------------------------------------
+    # ---------------------------
 
     def blit_rgba(
         mut self,

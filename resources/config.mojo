@@ -1,13 +1,4 @@
-"""Quire — App configuration (the single source of truth for Config).
-
-Replaces the former Config defined in functions/plex_bridge.mojo.
-All modules import Config, load_config, save_config, and
-get_or_create_client_id from here.
-
-The file is hand-rolled TOML (~/.config/quire/config.toml, resources/
-minitoml): the ten flat fields ride the root table, the keybind map is
-the [keybinds] section. No JSON parser anywhere — save/load map fields
-straight onto the struct, and a corrupt file degrades to defaults.
+"""Quire — App configuration
 """
 
 from std.os import makedirs, path
@@ -97,9 +88,6 @@ def _default_keybinds() -> Dict[String, List[String]]:
     """Sensible default keybinds for audiobook playback.
 
     Spatial-navigation actions (nav_*/select) drive the gamepad focus
-    engine in render/imui — the dpad moves focus between UI elements and
-    the A face button activates the focused one. LEFT_FACE_* are the
-    dpad, RIGHT_FACE_* the ABXY cluster (A=DOWN, B=RIGHT, X=LEFT, Y=UP).
     """
     return {
         "play_pause": ["KEY_SPACE", "GAMEPAD_BUTTON_RIGHT_FACE_UP"],
@@ -197,11 +185,7 @@ def _toml_serialize(config: Config) -> String:
 
 
 def _config_from_toml(text: String) raises -> Config:
-    """Rebuild Config from TOML text.
-
-    Unknown keys are ignored; missing keys keep their struct defaults
-    (the keybind map starts from _default_keybinds, and a keybind present
-    in the file per-action replaces the default list)."""
+    """Rebuild Config from TOML text."""
     var tables = parse_toml(text)
     var cfg = Config()
     var root = tables.get("", TomlSection())
@@ -223,12 +207,7 @@ def _config_from_toml(text: String) raises -> Config:
 
 
 def save_config(config: Config) raises:
-    """Save config struct to config file.
-
-    Writes via native Path.write_bytes() — no Python file object (the
-    config is a few hundred bytes; saves happen on every settings
-    change). Keys are stable TOML, readable by hand.
-    """
+    """Save config struct to config file."""
     _ensure_config_dir()
     var config_path = Path(path.expanduser(_CONFIG_FILE))
     var payload = _toml_serialize(config)
@@ -236,11 +215,7 @@ def save_config(config: Config) raises:
 
 
 def load_config() raises -> Config:
-    """Load config from file as a native Config struct.
-
-    A missing, corrupt, or half-written file returns defaults — same
-    contract as before: the app self-heals to a fresh install state
-    rather than crashing on startup."""
+    """Load config from file as a native Config struct."""
     _ensure_config_dir()
     var config_path = Path(path.expanduser(_CONFIG_FILE))
     if path.exists(config_path):

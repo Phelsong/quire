@@ -29,6 +29,7 @@ from functions.helpers import (
     truncate_string,
     truncate_to_width,
     split_wrap_chars,
+    audio_cache_extensions,
 )
 from functions.audio_pipe import AudioPipe, ChunkResult, HttpHeader
 from platform.audio_backend import AudioBackend
@@ -113,16 +114,6 @@ from ui.icons import (
     ICON_CLOSE,
 )
 
-# ---------------------------------------------------------------------------
-# Player screen — layout1 redesign (assets/quire-layout1.png)
-#
-# Minimal single-view layout: centered title header, icon rails on the left
-# (chapter drawer / settings / info toggles) and right (±30s / circled play),
-# a large centered cover, and two bottom seek bars — book above, chapter
-# below, flanked by chapter-skip chevrons. Overlays are mutually exclusive;
-# a click outside a floating card closes it.
-# ---------------------------------------------------------------------------
-
 
 # Overlay panels (mutually exclusive — one drawer/popover at a time).
 comptime OVERLAY_NONE = 0
@@ -130,31 +121,25 @@ comptime OVERLAY_CHAPTERS = 1
 comptime OVERLAY_SETTINGS = 2
 comptime OVERLAY_INFO = 3
 
-# Seconds skipped by the right-rail double-chevron buttons.
 comptime SKIP_SECONDS = 30.0
 
-# Mid-stream reconnect budget: how many times a dropped stream (Plex proxy
-# cutting a long-lived connection) may be respawned at the current position
-# before the failure is surfaced to the user. Reset on every user action.
 comptime MAX_STREAM_RECOVERIES = 3
 
 # How close to the book's duration an EOF is considered a real end rather
 # than a dropped connection (seek granularity + atempo drift safety).
 comptime REAL_END_SLACK_S = 5.0
 
-# Chapter drawer metrics (design px) — shared by draw() and handle_scroll()
-# so the-scroll clamp matches the painted geometry exactly.
+# Chapter drawer
 comptime DRAWER_W = 520.0
 comptime DRAWER_TOP = 140.0
 comptime DRAWER_MIN_H = 240.0
 comptime DRAWER_TITLE_ROW = 72.0
 comptime DRAWER_PAD_BOTTOM = 16.0
 
-# Chapter drawer row metrics (design px) — two-line row: title, then times.
+# Chapter drawer row (design px)
 comptime CHAPTER_ROW_H = 76.0
 
-# Cover art request size (square, source px). Higher than display size so
-# the blit stays sharp when the window is large or DPI-scaled up.
+# Cover art request size
 comptime COVER_PX = 600
 
 
@@ -162,7 +147,7 @@ struct PlayerScreen:
     var book_id: String
     var book_title: String
     var book_author: String
-    var book_thumb: String  # Plex thumb path (library bar cover queueing)
+    var book_thumb: String
     var book_narrator: String
     var book_series: String
     var book_publisher_year: String
@@ -214,8 +199,7 @@ struct PlayerScreen:
     # Progress sync state
     var progress_sync_timer: Float64
     var progress_sync_interval: Float64
-    # Minimum silence after a FAILED push before the next attempt: a
-    # down/slow server must not get a blocking HTTP retry per frame.
+
     var progress_sync_retry_delay: Float64
     var current_track_rating_key: String
 
@@ -228,15 +212,13 @@ struct PlayerScreen:
     var play_requested: Bool
     var play_book_index: Int
 
-    # Cover art pixels (decoded RGBA bytes via resources.imdecode; no GPU
-    # textures — blit_rgba swaps to the canvas BGRX layout).
     var cover_pixels: Optional[Pointer[UInt8, MutUntrackedOrigin]]
     var cover_w: Int
     var cover_h: Int
     var has_cover: Bool
     var cover_loaded: Bool
 
-    # Layout1 overlay state (mutually exclusive panels).
+    # (mutually exclusive panels).
     var overlay_mode: Int  # OVERLAY_NONE / CHAPTERS / SETTINGS / INFO
     var overlay_armed: Bool  # click-outside armed after a toggle click
 
@@ -275,7 +257,7 @@ struct PlayerScreen:
         self.audio_backend = AudioBackend()
         self.has_stream = False
         self.pipe = AudioPipe()
-        self.pipe_loaded = True  # native struct — always ready, no lazy import
+        self.pipe_loaded = True
         self.stream_source = ""
         self.stream_is_local = False
         self.frames_fed_since_restart = 0
@@ -368,11 +350,7 @@ struct PlayerScreen:
         self.token = token
         self.client_id = app_state.client_id
 
-        # --- Sidecar for this book (local, cheap, read up front) ---
-        # Written on every player unload (update_saved_progress), so it
-        # carries the freshest offline-known resume point + listing data.
-        # Matched by index in `saved_books` — SavedBookMetadata is
-        # Movable-only, so a copy is hand-work the index avoids.
+        # Sidecar metadata for this book
         var sidecar_idx = -1
         var saved_books = load_saved_books()
         for i in range(len(saved_books)):
@@ -381,7 +359,7 @@ struct PlayerScreen:
                 break
         var have_sidecar = sidecar_idx >= 0
 
-        # --- Book detail (server) — skipped only when known-offline ---
+        # Book detail
         var detail = BookDetail()
         var detail_ok = False
         if not app_state.offline:
@@ -393,7 +371,6 @@ struct PlayerScreen:
                     app_state.client_id,
                 )
                 detail_ok = True
-                # Successful server operation: clear the offline flag.
                 app_state.offline = False
             except e:
                 print(
@@ -401,8 +378,6 @@ struct PlayerScreen:
                 )
                 app_state.mark_offline()
 
-        # Cover art: prefer the server thumb path; when the detail fetch
-        # didn't answer the card's thumb path fills the gap.
         var thumb_path = detail.thumb
         if not detail_ok:
             thumb_path = book.thumb
@@ -410,7 +385,6 @@ struct PlayerScreen:
             self._load_cover(thumb_path, app_state)
             self.book_thumb = thumb_path
         except e:
-            # DIAGNOSTIC: cover art is decorative, but surface why it failed.
             print("cover load failed:", e)
 
         if detail.rating_key.byte_length() > 0:
@@ -432,14 +406,12 @@ struct PlayerScreen:
             self.book_description = detail.summary
             self.current_time = Float64(detail.view_offset_ms) / 1000.0
 
-            # The book-detail API has the authoritative duration. The library
-            # listing may report 0 for duration_ms, so prefer detail's value
-            # and fall back to the book-card value.
+            # The book-detail API has the authoritative duration
             if detail.duration_ms > 0:
                 self.duration = Float64(detail.duration_ms) / 1000.0
                 self.book_duration = self.duration
 
-        # --- Track list (server) — skipped only when known-offline ---
+        # Track list
         var tracks_ok = False
         if not app_state.offline:
             try:
@@ -449,8 +421,6 @@ struct PlayerScreen:
                     book.rating_key,
                     app_state.client_id,
                 )
-                # COW transfer: shares track storage with the API result
-                # until one side mutates — no per-track copy loop.
                 self.tracks = tracks.copy()
                 tracks_ok = True
             except e:
@@ -472,7 +442,6 @@ struct PlayerScreen:
                     chapter.is_current = False
                     self.chapters.append(chapter)
             except e:
-                # Per-track chapters are optional metadata — keep playing.
                 print(
                     "[player] chapter fetch failed for track "
                     + self.tracks[i].rating_key
@@ -490,7 +459,6 @@ struct PlayerScreen:
                 self.duration = Float64(total_ms) / 1000.0
                 self.book_duration = self.duration
 
-        # --- Sidecar gap fills (last resort — server data preferred) ---
         if have_sidecar:
             ref fill = saved_books[sidecar_idx]
             if self.duration <= 0.0 and fill.duration_ms > 0:
@@ -501,15 +469,7 @@ struct PlayerScreen:
 
         # Restore listen position from track-level progress. Plex stores
         # playback progress on individual tracks (leaves), not on the album.
-        # The album-level viewOffset (detail.view_offset_ms) is typically 0.
-        #
-        # Strategy:
-        #   1. Find the first track with a non-zero viewOffset (in-progress).
-        #      Position = sum of prior track durations + that track's viewOffset.
-        #   2. If no track has a non-zero viewOffset but viewed_leaf_count > 0,
-        #      some tracks are completed. Resume at the start of the first
-        #      unwatched track (sum of durations of all viewed tracks).
-        #   3. Otherwise leave current_time at 0 (fresh start).
+
         if len(self.tracks) > 0:
             var total_ms = 0
             for i in range(len(self.tracks)):
@@ -523,8 +483,6 @@ struct PlayerScreen:
                     track.view_offset_ms > 0
                     and track.view_offset_ms < track.duration_ms
                 ):
-                    # This track is in-progress. Position = all prior tracks
-                    # fully listened + offset into this track.
                     self.current_time = (
                         Float64(cumulative_ms + track.view_offset_ms) / 1000.0
                     )
@@ -541,23 +499,17 @@ struct PlayerScreen:
                 var resume_ms = 0
                 for i in range(viewed):
                     resume_ms += self.tracks[i].duration_ms
-                # A fully-viewed book restarts from the beginning. Resuming
-                # at "sum of all durations" would spawn ffmpeg past EOF,
-                # which produces no audio and lands on the end-of-stream
-                # path — the start-at-the-end bug.
+                # A completed book restarts from the beginning
                 if viewed < len(self.tracks) and resume_ms < total_ms:
                     self.current_time = Float64(resume_ms) / 1000.0
                 else:
                     self.current_time = 0.0
             elif not found_progress and detail.view_offset_ms > 0:
-                # Album-level offset only (single-track or edge case).
+                # Album-level offset (single-track or edge case).
                 self.current_time = Float64(detail.view_offset_ms) / 1000.0
 
         # Offline resume: when the server couldn't answer for this load
-        # (detail or tracks failed or skipped), the sidecar's last-known
-        # position is the resume point — it was written at the previous
-        # unload. A position at/after the duration means the book was
-        # finished; spawn-at-EOF has no audio, so treat it as fresh start.
+        # TODO: integrate listen_log
         if (not detail_ok or not tracks_ok) and have_sidecar:
             ref resume = saved_books[sidecar_idx]
             if (
@@ -581,9 +533,7 @@ struct PlayerScreen:
             self.chapters.append(full_chapter)
             self.current_chapter_idx = 0
 
-        # Play queue (server): progress-reporting targets. Skipped offline;
-        # a failed queue costs nothing here — reporting just falls back to
-        # the no-play-queue-item path in _sync_progress.
+        # Play queue (server): progress-reporting targets.d
         if not app_state.offline:
             try:
                 var pq_result = start_play_queue(
@@ -619,38 +569,25 @@ struct PlayerScreen:
 
     def _prepare_stream(mut self) raises:
         """Decide the stream source (local file or Plex HTTP URL) WITHOUT
-        starting playback. Sets stream_source/stream_is_local so the first
-        PLAY press can spawn ffmpeg. Falls back to download_track when no
-        direct source is available."""
+        starting playback."""
         # Tear down any existing stream + pipe.
         self._stop_stream()
 
         # 1) Prefer an already-downloaded local file.
-        var extensions = List[String]()
-        extensions.append("mp3")
-        extensions.append("ogg")
-        extensions.append("wav")
-        extensions.append("m4b")
-        extensions.append("m4a")
-        extensions.append("aac")
-        extensions.append("flac")
+        var cached = self._local_cache_candidate()
+        if cached.byte_length() > 0:
+            self.stream_source = cached
+            self.stream_is_local = True
+            self.has_stream = False  # stream created on first PLAY
+            return
 
-        for i in range(len(extensions)):
-            var candidate = (
-                get_audio_cache_dir() + "/" + self.book_id + "." + extensions[i]
-            )
-            if path.exists(Path(candidate)):
-                self.stream_source = candidate
-                self.stream_is_local = True
-                self.has_stream = False  # stream created on first PLAY
-                return
-
-        # 2) Use the Plex playback decision stream URL (HTTP). ffmpeg reads
-        #    HTTP directly — no download needed for the streaming path.
+        # 2) Plex playback decision. ffmpeg decodes every library format
+        #    (opus/mka included) locally, so direct play is always taken
+        #    when the server offers it.
+        var decision_is_direct = False
+        var decision_stream_url = ""
         if len(self.tracks) > 0 and self.tracks[0].rating_key.byte_length() > 0:
             try:
-                # Decision endpoint resolves by METADATA path (/library/metadata/N);
-                # part paths (/library/parts/...) are rejected with 400 by PMS.
                 var decision = get_playback_decision(
                     self.server_url,
                     self.token,
@@ -658,35 +595,42 @@ struct PlayerScreen:
                     "quire-" + self.client_id,
                     self.client_id,
                 )
-                if decision.stream_url.byte_length() > 0:
-                    # Append the Plex token to the stream URL so ffmpeg can
-                    # authenticate without separate header handling for the
-                    # query-string auth scheme.
-                    var url = decision.stream_url
-                    var sep = "?"
-                    if url.find("?") >= 0:
-                        sep = "&"
-                    self.stream_source = (
-                        url + sep + "X-Plex-Token=" + self.token
-                    )
-                    self.stream_is_local = False
-                    self.has_stream = False
-                    return
+                decision_is_direct = decision.is_direct_play
+                decision_stream_url = decision.stream_url
             except e:
-                pass  # Decision endpoint unavailable — fall through.
+                pass
 
-        # 2b) Decision failed or returned nothing: stream the part file
-        #     directly. Plex serves the raw file over HTTP at its part key;
-        #     ffmpeg decodes any container/codec it holds (m4b, flac, ...).
+        if decision_is_direct and decision_stream_url.byte_length() > 0:
+            self.stream_source = (
+                decision_stream_url
+                + _token_part(decision_stream_url)
+                + self.token
+            )
+            self.stream_is_local = False
+            self.has_stream = False
+            return
+
+        # 2b) Direct play was denied / no decision — stream the raw part
+        #     file. Local ffmpeg decode beats a server-side mp3 transcode
+        #     in every case.
         if len(self.tracks) > 0 and self.tracks[0].file_key.byte_length() > 0:
-            var sep = "?"
-            if self.tracks[0].file_key.find("?") >= 0:
-                sep = "&"
             self.stream_source = (
                 self.server_url
                 + self.tracks[0].file_key
-                + sep
-                + "X-Plex-Token="
+                + _token_part(self.tracks[0].file_key)
+                + self.token
+            )
+            self.stream_is_local = False
+            self.has_stream = False
+            return
+
+        # 2c) Last URL option: the decision's stream even when Plex flagged
+        #     it non-direct (e.g. a remux start URL it hands out instead of
+        #     a raw part key).
+        if decision_stream_url.byte_length() > 0:
+            self.stream_source = (
+                decision_stream_url
+                + _token_part(decision_stream_url)
                 + self.token
             )
             self.stream_is_local = False
@@ -713,6 +657,17 @@ struct PlayerScreen:
         self.stream_source = ""
         self.stream_is_local = False
         self.has_stream = False
+
+    def _local_cache_candidate(mut self) -> String:
+        """A downloaded book's cache path, or "" when nothing is cached."""
+        var extensions = audio_cache_extensions()
+        for i in range(len(extensions)):
+            var candidate = (
+                get_audio_cache_dir() + "/" + self.book_id + "." + extensions[i]
+            )
+            if path.exists(Path(candidate)):
+                return candidate
+        return ""
 
     def _build_stream_headers(mut self) -> Optional[List[HttpHeader]]:
         """Build the extra HTTP headers list for ffmpeg. The X-Plex-Token is
@@ -796,10 +751,7 @@ struct PlayerScreen:
     def _load_cover(
         mut self, thumb_path: String, app_state: PlexSession
     ) raises:
-        """Load cover art from the Plex thumbnail API.
-
-        Fetched at COVER_PX so a full-window cover stays sharp on HiDPI;
-        cached on disk at the requested size."""
+        """Load cover art from the Plex thumbnail API."""
         if self.cover_loaded:
             return
 
@@ -823,11 +775,8 @@ struct PlayerScreen:
             self.cover_loaded = True
             return
 
-        # Disk cache first — cached bytes work with no server at all.
         var image_data = load_cached_cover(self.book_id, COVER_PX, COVER_PX)
-        # The HTTP fetch doubles as the cache fill; while the session is
-        # known-offline it is skipped (placeholder renders instead, same
-        # one-attempt-per-load bookkeeping via cover_loaded below).
+
         if image_data.byte_length() == 0 and not app_state.offline:
             image_data = fetch_thumbnail(thumb_url)
             save_cached_cover(self.book_id, COVER_PX, COVER_PX, image_data)
@@ -836,13 +785,10 @@ struct PlayerScreen:
             self.cover_loaded = True
             return
 
-        # Move the fetch temp into the decoder (ownership transfer).
         var decoded = imdecode(image_data^)
         self.cover_w = decoded.width
         self.cover_h = decoded.height
 
-        # Bulk-copy RGBA pixels into the layout-allocated pixel buffer the
-        # Canvas rasterizer blits directly (one memcpy, not n byte stores).
         var n = self.cover_w * self.cover_h * 4
         var layout = Layout[UInt8](count=n)
         var dst = alloc(layout).unsafe_leak()
@@ -866,19 +812,8 @@ struct PlayerScreen:
     def stop_and_unload_stream(mut self):
         """Stop the backend stream and terminate ffmpeg.
 
-        Cover art is intentionally KEPT: the library's now-playing bar
-        thumbnails it (self.cover_pixels[book_id]) for as long as a book is
-        loaded, and reloading it on every player-screen entry would refetch
-        + redecode ~600px of JPEG for no benefit. It is freed by load_book()
-        (book swap) or deinit — not by leaving the player screen."""
+        Cover art is intentionally KEPT"""
         self.is_playing = False
-
-        # DIAGNOSTIC: the forced progress push runs a Python (httpx) call
-        # immediately before process teardown — bisecting the close crash
-        # by removing it. The timer-based sync during playback already
-        # reported the position; losing the final <15s of progress on a
-        # quit is the acceptable cost of this experiment.
-        # self._sync_progress(force=True)
 
         self._stop_stream()
 
@@ -890,11 +825,7 @@ struct PlayerScreen:
             pass
 
     def handle_scroll(mut self, wheel_delta: Float32, screen_h: Int):
-        """Scroll the chapter drawer (design-pixel space).
-
-        Only the open chapter drawer scrolls; scrolling at any other time is
-        a no-op. Uses the same shared drawer geometry draw() paints, so the
-        scroll clamp can never disagree with the visible window."""
+        """Scroll the chapter drawer (design-pixel space)."""
         if self.overlay_mode != OVERLAY_CHAPTERS or len(self.chapters) == 0:
             return
 
@@ -985,16 +916,9 @@ struct PlayerScreen:
         return len(self.tracks) - 1
 
     def toggle_playback(mut self) raises:
-        """Toggle play/pause. Mirrors the player screen's play/pause button:
-        first PLAY after load spawns the stream, later toggles resume/pause.
-
-        Public so other screens (library now-playing bar) can control
-        playback without duplicating backend wiring.
-        """
+        """Toggle play/pause."""
         self.is_playing = not self.is_playing
         if self.is_playing:
-            # First PLAY after load: spawn ffmpeg + create the backend
-            # stream, then start playback. Subsequent plays just resume.
             if not self.has_stream:
                 var ok = self._start_stream(self.current_time)
                 if ok:
@@ -1004,8 +928,7 @@ struct PlayerScreen:
         else:
             if self.has_stream:
                 self.audio_backend.pause()
-        # A play/pause press is a deliberate state change — flush the
-        # position now instead of waiting out the 15s timer.
+        # flush the position now instead of waiting out the 15s timer.
         self._sync_progress(force=True)
 
     def _sync_progress(mut self, force: Bool = False):
@@ -1064,11 +987,7 @@ struct PlayerScreen:
             pass
 
         # Reset the timer on success; on a failed push (down server), park
-        # the timer just below the threshold so the next attempt comes
-        # progress_sync_retry_delay of accumulated dt later — a retry
-        # every 1s instead of the per-frame blocking HTTP a hiccup used
-        # to produce. Deliberate state changes still force a push
-        # (toggle_playback → force=True bypasses the timer).
+        # the timer just below the threshold
         if pushed:
             self.progress_sync_timer = 0.0
         else:
@@ -1102,23 +1021,18 @@ struct PlayerScreen:
 
         Unscrobbles every track (clears the watched flags) and reports a
         zero position on the current track, so the album-level progress
-        (viewOffset/viewedLeafCount) returns to Not Started. Local state
-        rewinds to 0:00 — but playback is NOT started here; the caller
-        decides whether to resume playing.
+        (viewOffset/viewedLeafCount) returns to Not Started.
         """
         if self.server_url.byte_length() == 0 or self.token.byte_length() == 0:
             return
 
-        # Stop feeding audio first — a live ffmpeg stream would keep
-        # advancing current_time and the next _sync_progress would push
-        # the old position right back.
+        # Stop feeding audio first
         var was_playing = self.is_playing
         self.is_playing = False
         if self.has_stream:
             self.audio_backend.pause()
 
-        # 1) Clear watched on every track (unscrobble is idempotent — a
-        #    track that was never watched just no-ops).
+        # Clear watched on every track
         for i in range(len(self.tracks)):
             try:
                 _ = mark_unwatched(
@@ -1162,8 +1076,7 @@ struct PlayerScreen:
         self.progress_sync_timer = 0.0
         self._update_current_chapter()
 
-        # Rewind the local mirror of track progress so a same-session
-        # re-open of this book resumes from 0 without a server round-trip.
+        # Rewind the local mirror of track progress
         for i in range(len(self.tracks)):
             self.tracks[i].view_offset_ms = 0
 
@@ -1213,14 +1126,9 @@ struct PlayerScreen:
         self._update_current_chapter()
 
     def _seek_to_current(mut self) raises:
-        """Restart the ffmpeg pipe at self.current_time. Called after any
-        seek operation (chapter nav, ±30s, progress bar release). If playback
-        hasn't started yet (no stream), this is a no-op — the next PLAY will
-        spawn ffmpeg at the current position."""
+        """Restart the ffmpeg pipe at self.current_time."""
         if not self.has_stream or not self.pipe_loaded:
             return
-        # A user-initiated seek is a fresh connection — the recovery budget
-        # for the previous one no longer applies.
         self.stream_recoveries = 0
         var was_playing = self.is_playing
         if was_playing:
@@ -1233,9 +1141,7 @@ struct PlayerScreen:
         """Open one overlay (or close everything). Mutually exclusive.
 
         Reopening the same mode closes it — a toggle, so a rail icon is its
-        own dismiss control. Switching modes resets the slide animation
-        (instant appearance of the new panel) and drops the spatial-nav
-        focus (the node set changes completely under the new panel)."""
+        own dismiss control."""
         if self.overlay_mode == mode:
             self.overlay_mode = OVERLAY_NONE
         else:
@@ -1287,7 +1193,6 @@ struct PlayerScreen:
             return
         self.speed = new_speed
         # Restart the ffmpeg pipe at the current position with the new speed.
-        # atempo requires a fresh process. Latency ~100-300ms (acceptable).
         if self.has_stream and self.pipe_loaded:
             self.stream_recoveries = 0  # user-initiated speed restart
             var was_playing = self.is_playing
@@ -1301,13 +1206,8 @@ struct PlayerScreen:
                 self.has_stream = False
 
     def update_playback(mut self, dt: Float64) raises:
-        """Per-frame playback update — called from the main loop.
-        Pulls PCM from the ffmpeg pipe and feeds the audio backend's ring
-        buffer. Advances normalized playback time from frames fed (not
-        wall-clock, since atempo already changed the audio rate). Handles
-        end-of-stream."""
+        """Per-frame playback update."""
         if not self.has_stream:
-            # No active stream — fall back to time simulation when playing.
             if self.is_playing and self.duration > 0.0:
                 self.current_time = self.current_time + dt * self.speed
                 if self.current_time >= self.duration:
@@ -1317,13 +1217,8 @@ struct PlayerScreen:
                 self._update_current_chapter()
             return
 
-        # The backend's ring buffer absorbs jitter; feed it whenever there is
-        # room for another chunk. When needs_data() returns False, the writer
-        # thread still has a chunk's worth of PCM queued.
+        # The backend's ring buffer absorbs jitter;
         if self.audio_backend.needs_data():
-            # Pull one chunk of PCM from the native pipe. read_chunk()
-            # returns typed f32 samples + frame count; has_data() gates use
-            # (AudioPipe owns the memory).
             var chunk: ChunkResult
             try:
                 chunk = self.pipe.read_chunk()
@@ -1331,8 +1226,6 @@ struct PlayerScreen:
                 chunk = ChunkResult()
             if chunk.has_data():
                 self.audio_backend.write_pcm(chunk.samples, chunk.frame_count)
-                # Advance normalized time by the frames actually fed. This is
-                # wall-clock playback time (atempo already resampled the audio).
                 self.frames_fed_since_restart = (
                     self.frames_fed_since_restart + chunk.frame_count
                 )
@@ -1353,18 +1246,13 @@ struct PlayerScreen:
             )
             if real_end:
                 if self.frames_fed_since_restart > 0:
-                    # Real end of audio: snap to the book's end and mark
-                    # watched.
+                    # Real end of audio
                     self.is_playing = False
                     self.stream_recoveries = 0
                     self.current_time = self.duration
                     self._mark_track_watched()
                 else:
-                    # ffmpeg exited without producing ANY audio (seek past
-                    # EOF, dead URL, bad container). Treating that as
-                    # "finished" is how a book got permanently stuck at
-                    # the end. Fail loud: keep the position, stop, and
-                    # surface the error.
+                    # ffmpeg exited without producing ANY audio, dont treat as finished
                     self.is_playing = False
                     self.has_stream = False
                     print(
@@ -1394,7 +1282,6 @@ struct PlayerScreen:
                 elif not ok:
                     self.has_stream = False
             else:
-                # Reconnect budget exhausted — fail loud, keep position.
                 self.is_playing = False
                 self.has_stream = False
                 self.stream_recoveries = 0
@@ -1413,18 +1300,7 @@ struct PlayerScreen:
         mut ui: UIContext,
         mut screen: Screen,
     ) raises:
-        """Render the layout1 player screen (assets/quire-layout1.png).
-
-        Single-pass immediate mode: layout, input, and drawing share the same
-        rectangles. Paint order matters — the cover is drawn FIRST and the
-        controls last, so narrow windows that push the cover under the
-        rails still leave every control visible/clickable:
-          cover    — centered art (bottom layer)
-          header   — back chevron, centered title, stub icons top-right
-          bottom   — book bar, then chapter bar with < > skip flanks
-          rails    — left toggles, right ±30s / play (must survive squish)
-          overlays — floating panels on top of everything
-        """
+        """Render the layout1 player screen (assets/quire-layout1.png)."""
         var sw_design = Float64(ui.screen_w) / Float64(ui.ui_scale)
         var sh_design = Float64(ui.screen_h) / Float64(ui.ui_scale)
 
@@ -1445,9 +1321,9 @@ struct PlayerScreen:
         # Floating panels on top of everything; also handle click-outside.
         self._draw_overlays(ui, sw_design, sh_design)
 
-    # ------------------------------------------------------------------
-    # Header — back chevron, centered title, stub icons top-right
-    # ------------------------------------------------------------------
+    # ----------------------------------------------
+    # Header
+    # ----------------------------------------------
 
     def _draw_header(
         mut self,
@@ -1455,12 +1331,7 @@ struct PlayerScreen:
         sw_design: Float64,
         mut screen: Screen,
     ) raises:
-        """Top bar: back chevron (left), centered title, stub icons (right).
-
-        The stub icons render but are not yet wired — global settings and
-        listening history are future work. They are drawn dimmed so the
-        clickable (back) control stays visually distinct.
-        """
+        """Top bar: back chevron (left), centered title, stub icons (right)."""
         var margin = 24.0
 
         # Back chevron — ghost button top-left.
@@ -1481,7 +1352,7 @@ struct PlayerScreen:
             screen.current = 1
             return
 
-        # Centered title (layout1 mock: bold page-style title).
+        # Centered title
         var title = self.book_title
         if title.byte_length() == 0:
             title = "Now Playing"
@@ -1498,9 +1369,7 @@ struct PlayerScreen:
         ui.move_to(title_x, 24.0)
         ui.label(title, title_size, TEXT_BRIGHT)
 
-        # Top-right stubs — global settings + history (not implemented).
-        # Not focusable (region -1): dead controls must not collect a
-        # spatial-nav walk in the header.
+        # Top-right;  global settings + history (not implemented).
         var stub_size = 80.0
         var stub_y = 8.0
         var stub_gap = 16.0
@@ -1531,13 +1400,9 @@ struct PlayerScreen:
         if list_stub.clicked or headphones_stub.clicked:
             pass  # stubs: global settings / history — wired in a later pass
 
-    # ------------------------------------------------------------------
+    # ------------------------------------------
     # Bottom bars — book progress (upper), chapter progress (lower, flanked)
-    # ------------------------------------------------------------------
-
-    # ------------------------------------------------------------------
-    # Bottom bars — book progress (upper), chapter progress (lower, flanked)
-    # ------------------------------------------------------------------
+    # -----------------------------------------
 
     def _bottom_bars_top(
         self, sw_design: Float64, sh_design: Float64
@@ -2332,6 +2197,17 @@ struct PlayerScreen:
                 ui.label(wrapped[line_idx], 16, TEXT_LIGHT)
                 line_idx += 1
             ui.end_clip()
+
+
+def _token_part(url: String) -> String:
+    """Query separator + X-Plex-Token assignment for a Plex URL.
+
+    "?X-Plex-Token=..." on a clean URL, "&X-Plex-Token=..." once the URL
+    already carries a query (e.g. a decision start URL).
+    """
+    if url.find("?") >= 0:
+        return "&X-Plex-Token="
+    return "?X-Plex-Token="
 
 
 def _chapter_duration_text(chap: PlexChapter) -> String:

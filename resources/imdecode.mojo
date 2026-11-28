@@ -35,9 +35,9 @@ No Python interop required. All operations are pure Mojo.
 from std.math import abs
 
 
-# =====================================================
+# ============================
 # Decoded image container
-# =====================================================
+# ============================
 
 
 @fieldwise_init
@@ -53,9 +53,9 @@ struct DecodedImage(Movable):
     var height: Int
 
 
-# =====================================================
+# ============================
 # Big-endian reads
-# =====================================================
+# ============================
 
 
 def _read_be16(data: List[UInt8], off: Int) -> Int:
@@ -71,9 +71,9 @@ def _read_be32(data: List[UInt8], off: Int) -> Int:
     )
 
 
-# =====================================================
-# Bit reader (LSB-first, per DEFLATE/JPEG entropy coding)
-# =====================================================
+# ========================
+# Bit reader (LSB-first)
+# ========================
 
 
 @fieldwise_init
@@ -121,9 +121,9 @@ struct BitReader(Movable):
         self.bit_count = 0
 
 
-# =====================================================
-# Canonical Huffman decoding (zlib "puff" style, LSB-first)
-# =====================================================
+# ================
+# Huffman decoding (zlib "puff" style, LSB-first)
+# ================
 
 
 @fieldwise_init
@@ -233,9 +233,9 @@ struct Huffman(Copyable, Movable):
         raise "huffman: invalid code"
 
 
-# =====================================================
+# ==========================
 # DEFLATE (RFC 1951) — stored / fixed / dynamic blocks
-# =====================================================
+# ==========================
 
 
 comptime _LEN_BASE = [
@@ -475,9 +475,6 @@ def _dynamic_tables(mut br: LsbBitReader) raises -> Tuple[Huffman, Huffman]:
 def _inflate_blocks(mut br: LsbBitReader) raises -> List[UInt8]:
     var out = List[UInt8]()
     var final = False
-    # Fixed Huffman tables are constant — build once for ALL btype==1
-    # blocks, not per block (the tables are pure functions of the RFC 1951
-    # code-length spec).
     var fixed_lit_dist = _fixed_tables()
     var fixed_lit = fixed_lit_dist[0].copy()
     var fixed_dist = fixed_lit_dist[1].copy()
@@ -485,9 +482,7 @@ def _inflate_blocks(mut br: LsbBitReader) raises -> List[UInt8]:
         final = br.get_bits(1) == 1
         var btype = br.get_bits(2)
         if btype == 0:
-            # Stored block: align to byte, read LEN/NLEN, copy verbatim.
             br.align_to_byte()
-            # Pull LEN and NLEN directly from the underlying byte stream.
             var base = br.byte_pos - (br.bit_cnt // 8)
             var len_lo = Int(br.data[base])
             var len_hi = Int(br.data[base + 1])
@@ -585,9 +580,9 @@ def _adler32(data: List[UInt8]) -> UInt32:
     return (b << 16) | a
 
 
-# =====================================================
+# =======================
 # PNG decode
-# =====================================================
+# =======================
 
 
 def _png_unfilter(
@@ -615,8 +610,6 @@ def _png_unfilter(
             var b = 0
             var c = 0
             if len(recon) >= stride:
-                # len(recon) is recon_row_start + x here, so prev_row_start
-                # already points at the up-row byte for this column x.
                 var prev_row_start = len(recon) - stride
                 b = Int(recon[prev_row_start])
                 if x >= bytes_per_pixel:
@@ -857,9 +850,9 @@ def imdecode_png(data: List[UInt8]) raises -> DecodedImage:
     return DecodedImage(pixels=rgba^, width=width, height=height)
 
 
-# =====================================================
+# ========================
 # imdecode — format dispatcher
-# =====================================================
+# ========================
 
 
 def imdecode(var data: List[UInt8]) raises -> DecodedImage:
@@ -876,9 +869,9 @@ def imdecode(var data: List[UInt8]) raises -> DecodedImage:
     raise "imdecode: unsupported format (need PNG or JPEG)"
 
 
-# =====================================================
+# ========================
 # JPEG decode — baseline sequential DCT (ITU-T T.81)
-# =====================================================
+# ========================
 
 
 comptime _ZIGZAG = [
@@ -1016,8 +1009,6 @@ def _idct_2d(block: List[Int]) raises -> List[Int]:
     for _ in range(64):
         out.append(0)
 
-    # Row pass: for each row y, transform the 8 column-frequency coefficients
-    # block[y*8 + u] into intermediate values tmp[y*8 + x].
     for y in range(8):
         for x in range(8):
             var s = 0
@@ -1027,7 +1018,7 @@ def _idct_2d(block: List[Int]) raises -> List[Int]:
                     s += coef * _cos(u, x)
             tmp[y * 8 + x] = s
 
-    # Column pass: for each column x, transform row frequencies.
+    # Column pass
     for x in range(8):
         for y in range(8):
             var s = 0
@@ -1191,10 +1182,6 @@ def imdecode_jpeg(data: List[UInt8]) raises -> DecodedImage:
                 for i in range(total):
                     symbols.append(data[p + i])
                 p += total
-                # Expand the 16 per-length counts into the per-symbol length
-                # list Huffman.build expects (symbols arrive in ascending
-                # value order, so entry i gets the length of its run).
-                # JPEG DHT: lengths[0] counts 1-bit codes.
                 var per_sym = List[UInt8]()
                 for length in range(16):
                     for _ in range(Int(lengths[length])):
@@ -1255,8 +1242,6 @@ def imdecode_jpeg(data: List[UInt8]) raises -> DecodedImage:
     if len(comps) == 0:
         raise "jpeg: SOF0 without components"
 
-    # Sidecar per-component scan state; see NOTE below on why these are not
-    # stored on the JpegComponent structs directly.
     var dc_ids = List[Int]()
     var ac_ids = List[Int]()
     for _ in range(len(comps)):

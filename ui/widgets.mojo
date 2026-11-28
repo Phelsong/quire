@@ -1,5 +1,3 @@
-# ui/widgets.mojo — TextInput / Button / Checkbox widgets.
-#
 # All rendering routes through the UIContext facade (Canvas + baked glyph
 # atlases); bounds come in as ui.Rect built via ui.rect() (screen px).
 # `design_size` params on draw() pick the atlas rung through ui.font(),

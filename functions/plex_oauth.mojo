@@ -1,8 +1,7 @@
 """Quire — Plex OAuth PIN Flow (Mojo wrapper).
 
 Thin Mojo module for the Plex OAuth PIN flow. HTTP goes through
-plex_bridge's helpers (httpx at the Python boundary, native Mojo
-Dict[String, String] headers); browser launch and timing use Mojo stdlib.
+plex_bridge's helpers
 """
 
 from std.python import Python, PythonObject
@@ -28,9 +27,9 @@ from resources.plex_api_types import (
 )
 
 
-# ---------------------------------------------------------------------------
+# -----------------------------------------
 # OAuth PIN flow
-# ---------------------------------------------------------------------------
+# -----------------------------------------
 
 
 def start_oauth(client_id: String = "") raises -> OAuthPin:
@@ -89,15 +88,11 @@ def get_auth_url(pin_code: String, client_id: String = "") raises -> String:
 
 def open_browser(pin_code: String, client_id: String = "") raises -> Bool:
     """Open the Plex auth page in the user's default browser.
-
-    Launches `xdg-open` via `Process.run` (native Mojo, no shell) instead of
-    Python's `webbrowser` module. Returns True if the subprocess started.
+    Returns True if the subprocess started.
     """
     var url = get_auth_url(pin_code, client_id)
     var argv: List[String] = [url]
     var proc = Process.run("xdg-open", argv)
-    # Fire-and-forget: don't block the UI on the browser process. poll()
-    # harvests it once it exits (xdg-open returns immediately after spawn).
     _ = proc.poll()
     return True
 
@@ -175,9 +170,9 @@ def wait_for_auth(
     return timeout_result^
 
 
-# ---------------------------------------------------------------------------
+# -----------------------------------
 # User management
-# ---------------------------------------------------------------------------
+# -----------------------------------
 
 
 def get_managed_users(
@@ -211,7 +206,6 @@ def get_managed_users(
             result.append(user)
         return result^
     except e:
-        # Return empty list on error — caller can check for errors
         return List[ManagedUser]()
 
 

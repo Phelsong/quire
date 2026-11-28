@@ -1,11 +1,7 @@
-# ---------------------------------------------------------------------------
+# -----------------------
 # ASCII lookup table — converts codepoints 32..126 to single-char strings
 #
-# Pure Mojo: no Python interop. The full printable ASCII range (space through
-# tilde) is stored as a single comptime string literal. Byte-indexing into
-# this literal yields the correct single-character StringSlice because all 95
-# characters are single-byte UTF-8 (they ARE ASCII).
-# ---------------------------------------------------------------------------
+# ----------------------
 
 comptime ASCII_FIRST = 32
 comptime ASCII_LAST = 126

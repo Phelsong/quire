@@ -588,11 +588,7 @@ struct SettingsScreen:
         self.status_color = TEXT_DIM
 
     def clear_keybinds(mut self):
-        """Release the keybind dict before scope exit (see main() teardown).
-
-        The list values share COW storage with main's cfg_keybinds; emptying
-        here drops SettingsScreen's references so the storage has one owner
-        when the implicit deinits run."""
+        """Release the keybind dict before scope exit (see main() teardown)."""
         self.keybinds.clear()
 
     def _kb_binding_display(self, action: String) raises -> String:
@@ -675,18 +671,13 @@ struct SettingsScreen:
         keys (via ui.key_pressed, with Shift as a modifier). Escape always
         cancels.
         """
-        # Escape always cancels.
         if ui.key_pressed(KEY_ESCAPE):
             self._cancel_rebind()
             return
 
-        # Copy the action string out of self before the mut self call so the
-        # borrow checker doesn't flag the aliasing read.
         var action = String(self.rebinding_action)
 
         if self.rebinding_is_gamepad:
-            # --- Gamepad capture only (evdev backend, main-heap-boxed) ---
-            # No pad / another window focused both surface as -1.
             var gp_button = ui.captured_gamepad_button()
             if gp_button >= 0:
                 var gp_name = key_name(GAMEPAD_SENTINEL + Int(gp_button))
@@ -971,9 +962,6 @@ struct SettingsScreen:
         var actions = _action_names()
         var row_h = 56.0
         var row_gap = 8.0
-        # Scroll region for the spatial-nav engine: the keybind rows are
-        # nav region 1; a held dpad walks the rows and scrolls at the
-        # edges instead of escaping into the header.
         var nav_item_count = len(actions)
         var nav_total = Float64(nav_item_count) * (row_h + row_gap) - row_gap
         var nav_scroll_design = Float64(self.scroll_offset) / Float64(
@@ -1003,10 +991,8 @@ struct SettingsScreen:
         var row_x = 20.0
         var row_w = sw_design - 40.0
 
-        # Layout columns (design px fractions of row_w):
-        #   action label: 0.30 | kb binding: 0.22 | kb btn: 0.08
-        #   gp binding: 0.22 | gp btn: 0.08
-        #   (sums to 0.90, leaving 0.10 for padding/margins)
+        # Layout columns (design px fractions of row_w)
+        # (sums to 0.90, leaving 0.10 for padding/margins)
         var label_frac = 0.28
         var kb_bind_frac = 0.24
         var btn_frac = 0.09

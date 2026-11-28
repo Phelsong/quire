@@ -1,6 +1,4 @@
-# ---------------------------------------------------------------------------
-# Plex track and chapter data — extracted from API response
-# ---------------------------------------------------------------------------
+"""Plex track and chapter data"""
 
 
 struct PlexTrack(Copyable, ImplicitlyCopyable, Movable):
