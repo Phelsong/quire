@@ -38,11 +38,13 @@ OUT = DIST / "quire-linux-x86_64.flatpak"
 
 CID = "dev.quire.Quire"
 CMD = "quire"  # name exported from /app/bin (flatpak puts /app/bin on PATH)
+VERSION = "0.1.2"
+DATE = "2026-12-01"
 
 # The SDK/Platform only provide the sandbox; the bundle ships everything.
 RUNTIME = os.environ.get("QUIRE_FLATPAK_RUNTIME", "org.freedesktop.Platform")
 SDK = os.environ.get("QUIRE_FLATPAK_SDK", "org.freedesktop.Sdk")
-BRANCH = os.environ.get("QUIRE_FLATPAK_BRANCH", "25.08")
+BRANCH = os.environ.get("QUIRE_FLATPAK_BRANCH", "26.08")
 ARCH = os.environ.get("QUIRE_FLATPAK_ARCH", "x86_64")
 
 # Wayland-only window; audio via PulseAudio (libpulse-simple); network for
@@ -195,7 +197,7 @@ Categories=Audio;AudioVideo;
   <project_license>MIT</project_license>
   <launchable type="desktop-id">{CID}.desktop</launchable>
   <releases>
-    <release version="0.1.0" date="2026-11-01"/>
+    <release version="{VERSION}" date="{DATE}"/>
   </releases>
   <description>
     <p>Quire is a Linux desktop client for browsing and listening to
