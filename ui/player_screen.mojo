@@ -1,7 +1,7 @@
 from std.os import makedirs, path
 from std.pathlib import Path
 from std.collections import List, Dict, Optional
-from std.memory.unsafe_pointer import Pointer
+from std.memory.pointer import Pointer
 from std.memory import alloc, dealloc, Layout, ThinAllocation, unsafe_memcpy
 from std.math import max
 from std.time import perf_counter
@@ -130,7 +130,7 @@ comptime MAX_STREAM_RECOVERIES = 3
 comptime REAL_END_SLACK_S = 5.0
 
 # Chapter drawer
-comptime DRAWER_W = 520.0
+comptime DRAWER_W = 800.0
 comptime DRAWER_TOP = 140.0
 comptime DRAWER_MIN_H = 240.0
 comptime DRAWER_TITLE_ROW = 72.0
@@ -140,7 +140,10 @@ comptime DRAWER_PAD_BOTTOM = 16.0
 comptime CHAPTER_ROW_H = 76.0
 
 # Cover art request size
-comptime COVER_PX = 600
+comptime COVER_PX = 1200
+
+# sizing
+comptime BUTTON_SMALL: Float64 = 36.0
 
 
 struct PlayerScreen:
@@ -311,7 +314,7 @@ struct PlayerScreen:
             var old_pixels = self.cover_pixels.take()
             dealloc(
                 ThinAllocation(unsafe_owned_ptr=old_pixels).unsafe_with_layout(
-                    Layout[UInt8](count=self.cover_w * self.cover_h * 4)
+                    Layout[UInt8](length=self.cover_w * self.cover_h * 4)
                 )
             )
             self.has_cover = False
@@ -790,7 +793,7 @@ struct PlayerScreen:
         self.cover_h = decoded.height
 
         var n = self.cover_w * self.cover_h * 4
-        var layout = Layout[UInt8](count=n)
+        var layout = Layout[UInt8](length=n)
         var dst = alloc(layout).unsafe_leak()
         unsafe_memcpy(
             dest=Pointer[UInt8, MutUntrackedOrigin](
@@ -829,7 +832,7 @@ struct PlayerScreen:
         if self.overlay_mode != OVERLAY_CHAPTERS or len(self.chapters) == 0:
             return
 
-        var card = self._chapter_drawer_rect(
+        var card = self._popover_rect(
             Float64(DESIGN_W), Float64(screen_h)
         )
         var visible_height = (
@@ -1575,16 +1578,16 @@ struct PlayerScreen:
     ) raises:
         """Vertical stack of mode toggles on the left edge, vertically
         centered between the header and the bottom bars."""
+        var n = 3
         var margin = 24.0
         var btn = 88.0
         var gap = 36.0
-        var rail_x = margin
-        var rail_top = 140.0
-
-        var rail_bottom = bottom_top - 40.0
-        var n = 3
         var block_h = Float64(n) * btn + Float64(n - 1) * gap
+        var rail_top = 140.0
+        var rail_bottom = bottom_top - 40.0
+        var rail_x = margin
         var rail_y = rail_top + (rail_bottom - rail_top - block_h) / 2.0
+
 
         # Layers → chapter drawer
         var layers_result = ui.button_at(
@@ -1796,37 +1799,13 @@ struct PlayerScreen:
         self, mut ui: UIContext, sw_design: Float64, sh_design: Float64
     ) -> Bool:
         """True if the cursor is inside the currently open overlay panel."""
-        var card = self._active_panel_rect(sw_design, sh_design)
-        return ui._hit(card)
-
-    def _active_panel_rect(
-        self, sw_design: Float64, sh_design: Float64
-    ) -> Rect:
-        """Design-px rect of the open overlay (chapter drawer OR popovers)."""
-        if self.overlay_mode == OVERLAY_CHAPTERS:
-            return self._chapter_drawer_rect(sw_design, sh_design)
-        return self._popover_rect(sw_design, sh_design)
-
-    def _chapter_drawer_rect(
-        self, sw_design: Float64, sh_design: Float64
-    ) -> Rect:
-        """Geometry of the left chapter drawer (design px)."""
-        var margin = 20.0
-        var bottom = sh_design - 120.0
-        if bottom - DRAWER_TOP < DRAWER_MIN_H:
-            bottom = DRAWER_TOP + DRAWER_MIN_H
-            if bottom > sh_design:
-                bottom = sh_design
-        var usable = sw_design - 2.0 * margin
-        var w = DRAWER_W
-        if w > usable:
-            w = usable
-        return Rect(margin, DRAWER_TOP, w, bottom - DRAWER_TOP)
+        return ui._hit(self._popover_rect(sw_design, sh_design)
+)
 
     def _popover_rect(self, sw_design: Float64, sh_design: Float64) -> Rect:
         """Geometry shared by the settings and info popovers (left-anchored)."""
         var margin = 20.0
-        var w = 380.0
+        var w = DRAWER_W
         var bottom = sh_design - 120.0
         if bottom - DRAWER_TOP < DRAWER_MIN_H:
             bottom = DRAWER_TOP + DRAWER_MIN_H
@@ -1835,13 +1814,13 @@ struct PlayerScreen:
         var usable = sw_design - 2.0 * margin
         if w > usable:
             w = usable
-        return Rect(margin, DRAWER_TOP, w, bottom - DRAWER_TOP)
+        return Rect(margin, DRAWER_TOP, w, bottom - DRAWER_TOP - margin)
 
     def _draw_chapter_drawer(
         mut self, mut ui: UIContext, sw_design: Float64, sh_design: Float64
     ) raises:
         """Slide-out chapter list on the left (scrollable, click to seek)."""
-        var card = self._chapter_drawer_rect(sw_design, sh_design)
+        var card = self._popover_rect(sw_design, sh_design)
         var x = Float64(card.x)
         var y = Float64(card.y)
         var w = Float64(card.width)
@@ -1853,13 +1832,12 @@ struct PlayerScreen:
         ui.move_to(x + 24.0, y + 18.0)
         ui.label("Chapters", 22, TEXT_BRIGHT)
 
-        var close_btn = 36.0
         var close_result = ui.button_at(
             ICON_CLOSE,
-            x + w - close_btn - 14.0,
-            y + 12.0,
-            close_btn,
-            close_btn,
+            x + w - (BUTTON_SMALL * 2) - 12,
+            y + 12,
+            BUTTON_SMALL,
+            BUTTON_SMALL,
             CARD_BG,
             TEXT_DIM,
             Color(30, 60, 74, 255),
@@ -2001,13 +1979,12 @@ struct PlayerScreen:
         ui.move_to(x + 24.0, y + 18.0)
         ui.label("Settings", 22, TEXT_BRIGHT)
 
-        var close_btn = 36.0
         var close_result = ui.button_at(
             ICON_CLOSE,
-            x + w - close_btn - 14.0,
+            x + w - (BUTTON_SMALL * 2) - 12.0,
             y + 12.0,
-            close_btn,
-            close_btn,
+            BUTTON_SMALL,
+            BUTTON_SMALL,
             CARD_BG,
             TEXT_DIM,
             Color(30, 60, 74, 255),
@@ -2114,13 +2091,12 @@ struct PlayerScreen:
         ui.move_to(x + 24.0, y + 18.0)
         ui.label("Details", 22, TEXT_BRIGHT)
 
-        var close_btn = 36.0
         var close_result = ui.button_at(
             ICON_CLOSE,
-            x + w - close_btn - 14.0,
+            x + w - (BUTTON_SMALL * 2) - 12.0,
             y + 12.0,
-            close_btn,
-            close_btn,
+            BUTTON_SMALL,
+            BUTTON_SMALL,
             CARD_BG,
             TEXT_DIM,
             Color(30, 60, 74, 255),
@@ -2131,13 +2107,13 @@ struct PlayerScreen:
             return
 
         var text_x = x + 24.0
-        var text_w = w - 48.0
+        var text_w = w - 24.0
         var row_y = y + DRAWER_TITLE_ROW
 
         # Title, truncated by measured width (monospace 20 ≈ 12 design px/char).
         if self.book_title.byte_length() > 0:
             var fit_title = truncate_to_width(
-                self.book_title, text_w, Float64(ui.font_scale), 12.0
+                self.book_title, text_w, Float64(ui.font_scale), 20.0
             )
             ui.move_to(text_x, row_y)
             ui.label(fit_title, 20, TEXT_BRIGHT)
@@ -2171,7 +2147,7 @@ struct PlayerScreen:
             ui.move_to(text_x, row_y)
             ui.label(
                 truncate_to_width(
-                    meta_line, text_w, Float64(ui.font_scale), 9.6
+                    meta_line, text_w, Float64(ui.font_scale), 9
                 ),
                 16,
                 TEXT_MUTED,
@@ -2179,16 +2155,14 @@ struct PlayerScreen:
             row_y += 26.0
 
         # Description, word-wrapped to the popover width and clipped to the
-        # card interior (monospace 16 ≈ 9.6 design px/char).
+        # card interior.
         if self.book_description.byte_length() > 0:
             row_y += 10.0
             var line_h = 22.0
             var max_lines = Int((y + h - row_y - 16.0) / line_h)
             if max_lines < 1:
                 max_lines = 1
-            var cpl = Int(text_w / (9.6 * Float64(ui.font_scale)))
-            if cpl < 10:
-                cpl = 10
+            var cpl = Int(text_w / (9 * Float64(ui.font_scale)))
             var wrapped = split_wrap_chars(self.book_description, cpl)
             ui.begin_clip(x, row_y, w, y + h - row_y)
             var line_idx = 0
@@ -2205,7 +2179,7 @@ def _token_part(url: String) -> String:
     "?X-Plex-Token=..." on a clean URL, "&X-Plex-Token=..." once the URL
     already carries a query (e.g. a decision start URL).
     """
-    if url.find("?") >= 0:
+    if "?" in url:
         return "&X-Plex-Token="
     return "?X-Plex-Token="
 

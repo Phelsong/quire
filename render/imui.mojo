@@ -456,7 +456,7 @@ struct UIContext:
             self._atlas_px(design_size)
         )
 
-    def font(mut self, design_size: Int) -> ref[ImmutAnyOrigin] TextAtlas:
+    def font(mut self, design_size: Int) -> ref[ImmAnyOrigin] TextAtlas:
         """Read-only view of the baked glyph atlas nearest the design size.
 
         Origin is immutable because atlases are baked once and only read

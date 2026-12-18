@@ -14,7 +14,7 @@
 #     m.close()                     # when no guards are alive
 #
 from std.utils.lock import BlockingSpinLock
-from std.memory.unsafe_pointer import Pointer
+from std.memory.pointer import Pointer
 from std.ffi import external_call
 
 from platform.ffi import Box

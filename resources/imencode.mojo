@@ -50,7 +50,13 @@ def write_ascii(mut buf: List[UInt8], text: String):
     for cp_slice in text.codepoint_slices():
         var w = cp_slice.byte_length()
         if w == 1:
-            var cp = ord(String(cp_slice))
+            # ord(String) raises on Mojo 1.3; the slice is exactly one
+            # codepoint by construction, so read it from the non-raising
+            # codepoints() iterator instead.
+            var cp = -1
+            for c in String(cp_slice).codepoints():
+                cp = Int(c)
+                break
             if cp < 0x80:
                 buf.append(UInt8(cp))
                 continue

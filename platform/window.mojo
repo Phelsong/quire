@@ -10,16 +10,18 @@
 #
 from std.ffi import external_call
 from std.ffi import c_int, c_ulong
-from std.memory.unsafe_pointer import Pointer
+from std.memory import unsafe_memcmp
+from std.memory.pointer import Pointer
+from std.sys._libc import close as libc_close
+
+from resources.keys import evdev_to_glfw
 
 from platform.ffi import (
     c_null as _null,
-    c_close,
     c_munmap,
     c_ftruncate,
     c_mmap,
     c_memfd_create,
-    c_memcmp_same as _c_memcmp_same,
     PROT_READ,
     PROT_WRITE,
     MAP_SHARED,
@@ -127,129 +129,6 @@ struct PollFd(Copyable, ImplicitlyCopyable, Movable):
         self.fd = -1
         self.events = 0
         self.revents = 0
-
-
-def _evdev_to_glfw(code: Int) -> Int32:
-    """Translate evdev key codes to the GLFW values resources/keys.mojo
-    stores. Unmapped codes pass through so unknown keys still arrive."""
-    if code == 1:
-        return 256  # ESC
-    # Digits row: evdev 2..10 = keys 1..9 → GLFW 49..57; evdev 11 = 0 → 48.
-    if code >= 2 and code <= 10:
-        return Int32(48 + (code - 2))
-    if code == 11:
-        return 48  # KEY_ZERO
-    if code == 12:
-        return 45  # KEY_MINUS
-    if code == 13:
-        return 61  # KEY_EQUAL
-    if code == 14:
-        return 259  # BACKSPACE
-    if code == 15:
-        return 258  # TAB
-    if code == 28:
-        return 257  # ENTER
-    if code == 29:
-        return 341  # LEFT_CONTROL
-    if code == 41:
-        return 96  # GRAVE
-    if code == 42:
-        return 340  # LEFT_SHIFT
-    # QWERTY row: q w e r t y u i o p → evdev 16..25 → GLFW 81 87 69 82 84 89 85 73 79 80
-    if code == 16:
-        return 81
-    if code == 17:
-        return 87
-    if code == 18:
-        return 69
-    if code == 19:
-        return 82
-    if code == 20:
-        return 84
-    if code == 21:
-        return 89
-    if code == 22:
-        return 85
-    if code == 23:
-        return 73
-    if code == 24:
-        return 79
-    if code == 25:
-        return 80
-    # Brackets etc: [ 26→91, ] 27→93, \ 43→92
-    if code == 26:
-        return 91
-    if code == 27:
-        return 93
-    if code == 43:
-        return 92
-    # HOME row: a s d f g h j k l → evdev 30..38 → GLFW 65 83 68 70 71 72 74 75 76
-    if code == 30:
-        return 65
-    if code == 31:
-        return 83
-    if code == 32:
-        return 68
-    if code == 33:
-        return 70
-    if code == 34:
-        return 71
-    if code == 35:
-        return 72
-    if code == 36:
-        return 74
-    if code == 37:
-        return 75
-    if code == 38:
-        return 76
-    if code == 39:
-        return 59  # semicolon
-    if code == 40:
-        return 39  # apostrophe
-    # BOTTOM row: z x c v b n m → evdev 44..50 → GLFW 90 88 67 86 66 78 77
-    if code == 44:
-        return 90
-    if code == 45:
-        return 88
-    if code == 46:
-        return 67
-    if code == 47:
-        return 86
-    if code == 48:
-        return 66
-    if code == 49:
-        return 78
-    if code == 50:
-        return 77
-    if code == 51:
-        return 44  # comma
-    if code == 52:
-        return 46  # period
-    if code == 53:
-        return 47  # slash
-    if code == 54:
-        return 344  # RIGHT_SHIFT
-    if code == 56:
-        return 342  # LEFT_ALT
-    if code == 57:
-        return 32  # SPACE
-    if code == 97:
-        return 345  # RIGHT_CONTROL
-    if code == 100:
-        return 346  # RIGHT_ALT
-    if code == 111:
-        return 261  # DELETE
-    if code == 103:
-        return 265  # UP
-    if code == 104:
-        return 264  # LEFT
-    if code == 105:
-        return 263  # DOWN
-    if code == 106:
-        return 262  # RIGHT
-    if code == 110:
-        return 260  # INSERT
-    return Int32(code)
 
 
 struct GlobalInfo(Copyable, Movable):
@@ -377,7 +256,7 @@ struct Frame(Copyable, Movable):
         if Int(pixels) == -1:
             # mmap failed: the memfd is still ours — close it before raising,
             # or every failed resize leaks an fd.
-            c_close(fd)
+            _ = libc_close(fd)
             raise Error("wayland: mmap failed")
         var pool = wl_shm_create_pool(shm, fd, Int32(size))
         var buffer = wl_shm_pool_create_buffer(
@@ -388,7 +267,7 @@ struct Frame(Copyable, Movable):
             Int32(stride),
             SHM_FORMAT_ARGB8888,
         )
-        c_close(fd)
+        _ = libc_close(fd)
         var frame = Frame()
         frame.fd = -1  # fd consumed by the pool; munmap data on close only
         frame.pool = pool
@@ -949,14 +828,17 @@ struct Window(Copyable, Movable):
         zero commits (no teardown races = no repaint artifacts)."""
         if self.frame.size != self.back.size or self.frame.size == 0:
             return
-        var same = _c_memcmp_same(
-            Pointer[UInt8, MutUntrackedOrigin](
-                unsafe_from_address=Int(self.frame.data)
-            ),
-            Pointer[UInt8, MutUntrackedOrigin](
-                unsafe_from_address=Int(self.back.data)
-            ),
-            self.frame.size,
+        var same = (
+            unsafe_memcmp[UInt8](
+                Pointer[UInt8, MutUntrackedOrigin](
+                    unsafe_from_address=Int(self.frame.data)
+                ),
+                Pointer[UInt8, MutUntrackedOrigin](
+                    unsafe_from_address=Int(self.back.data)
+                ),
+                self.frame.size,
+            )
+            == 0
         )
         if same:
             self.committed_last_frame = False
@@ -1054,7 +936,7 @@ struct Window(Copyable, Movable):
         while wl_keyboard_next_key(self.kb_queue, wargs):
             var evdev = Int(_arg_as_u32(wargs[unsafe_offset=2]))
             var st = _arg_as_u32(wargs[unsafe_offset=3])
-            self.input.queue_key_event(_evdev_to_glfw(evdev), st == 1)
+            self.input.queue_key_event(evdev_to_glfw(evdev), st == 1)
         # touch: simulate mouse on the primary touching slot.
         # down(serial, time, surface, id, x, y) / motion(time, id, x, y) /
         # up(serial, time, id)

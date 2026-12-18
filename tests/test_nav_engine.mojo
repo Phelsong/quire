@@ -8,7 +8,7 @@
 
 from std.collections import Dict, List
 from std.memory import alloc, Layout
-from std.memory.unsafe_pointer import Pointer
+from std.memory.pointer import Pointer
 from std.testing import assert_equal, assert_true, assert_false
 
 from platform.window import WindowInput
@@ -42,9 +42,9 @@ struct FrameHarness:
     var scrolled_rows: Int  # simulated list scroll (rows stepped past)
 
     def __init__(out self):
-        self.input_box = alloc(Layout[WindowInput](count=1)).unsafe_leak()
+        self.input_box = alloc(Layout[WindowInput](length=1)).unsafe_leak()
         self.input_box.unsafe_write(WindowInput())
-        self.nav_box = alloc(Layout[NavState](count=1)).unsafe_leak()
+        self.nav_box = alloc(Layout[NavState](length=1)).unsafe_leak()
         self.nav_box.unsafe_write(NavState())
         self.fonts_box = Pointer[FontSet, MutUntrackedOrigin](
             unsafe_from_address=16

@@ -22,6 +22,8 @@ its raw C address is handed to `update_audio_stream`.
 
 from std.os import path, getenv
 from std.pathlib import Path
+from std.io import RawFileDescriptor
+from std.collections import MutSpan
 from std.sys._libc import (
     _get_environ,
     fcntl,
@@ -40,13 +42,12 @@ from std.sys._libc import (
 )
 from std.sys._libc_errno import get_errno, ErrNo
 from std.ffi import c_int, c_pid_t, c_uint, CStringSpan, external_call
-from std.memory.pointer import OptionalPointer
 from std.memory import stack_allocation
-from std.memory.unsafe_pointer import Pointer
+from std.memory.pointer import Pointer
 from std.collections import List, Optional
 
 from functions.helpers import _is_executable, _which
-from platform.ffi import Box, c_read
+from platform.ffi import Box
 
 # Must match load_audio_stream() args on the player side.
 comptime SAMPLE_RATE = 44100
@@ -166,11 +167,12 @@ def _format_seek(seek_s: Float64) -> String:
         whole += 1
         frac_ms -= 1000
     var frac_str = String(frac_ms)
-    # Zero-pad to 3 digits.
+    # Zero-pad to 3 digits. Mojo 1.3 rejects assigning a String from an
+    # expression that reads that same String, so pad from the integer.
     if frac_ms < 10:
-        frac_str = "00" + frac_str
+        frac_str = "00" + String(frac_ms)
     elif frac_ms < 100:
-        frac_str = "0" + frac_str
+        frac_str = "0" + String(frac_ms)
     return String(whole) + "." + frac_str
 
 
@@ -185,12 +187,13 @@ def _format_speed(speed: Float64) -> String:
         whole += 1
         frac_micro -= 10000
     var frac_str = String(frac_micro)
+    # Same 1.3 self-read rule as _format_seek — pad from the integer.
     if frac_micro < 10:
-        frac_str = "000" + frac_str
+        frac_str = "000" + String(frac_micro)
     elif frac_micro < 100:
-        frac_str = "00" + frac_str
+        frac_str = "00" + String(frac_micro)
     elif frac_micro < 1000:
-        frac_str = "0" + frac_str
+        frac_str = "0" + String(frac_micro)
     return String(whole) + "." + frac_str
 
 
@@ -328,15 +331,23 @@ struct AudioPipe:
             frame.
           - n < 0, other errno: the pipe is broken (child died) — treat
             as end.
+
+        (read_bytes raises on any failed read instead of returning n < 0;
+        the catch below routes raises into the same errno branches.)
         """
         if not self.running or self.read_fd < 0:
             return ChunkResult()
 
-        var n = c_read(
-            c_int(self.read_fd),
-            rebind[Pointer[NoneType, MutUntrackedOrigin]](self.buffer.ptr()),
-            CHUNK_BYTES,
-        )
+        var n: Int = -1
+        var reader_fd = RawFileDescriptor(c_int(self.read_fd))
+        try:
+            n = reader_fd.read_bytes(
+                MutSpan[Byte, MutUntrackedOrigin](
+                    unsafe_ptr=self.buffer.ptr(), length=CHUNK_BYTES
+                )
+            )
+        except:
+            pass
 
         if n > 0:
             var n_bytes = Int(n)
@@ -400,7 +411,7 @@ struct AudioPipe:
         """Kill ffmpeg (SIGKILL), drop the pipe, and reap the child.
         Safe to call multiple times. Does NOT free buffer."""
         if self.pid != c_pid_t(0):
-            _ = kill(c_int(self.pid), SignalCodes.KILL)
+            _ = kill(c_int(self.pid), SignalCodes.kill)
         if self.read_fd >= 0:
             _ = libc_close(c_int(self.read_fd))
         self.running = False
@@ -524,10 +535,11 @@ struct AudioPipe:
         # comfortably covers it. Zeroed because an uninitialized struct
         # handed to init() is UB in principle.
         var fa = stack_allocation[32, UInt64]()
-        # Typed as OptionalPointer (not Pointer) to match the shape the
+        # Typed as Optional[Pointer] (not Pointer) to match the shape the
         # stdlib's own posix_spawnp wrapper declares for "posix_spawnp" —
         # mismatched ext-decl signatures abort at archive link time.
-        var fa_ptr = OptionalPointer[NoneType, MutUntrackedOrigin](
+        # (OptionalPointer, the pre-1.3 spelling, is deprecated.)
+        var fa_ptr = Optional[Pointer[NoneType, MutUntrackedOrigin]](
             Pointer[NoneType, MutUntrackedOrigin](unsafe_from_address=Int(fa))
         )
         var rc = external_call["posix_spawn_file_actions_init", c_int](fa_ptr)
@@ -554,12 +566,12 @@ struct AudioPipe:
             for i in range(len(argv)):
                 args_copy.append(argv[i])
 
-            var argv_ptrs = List[Optional[CStringSpan[ImmutAnyOrigin]]]()
+            var argv_ptrs = List[Optional[CStringSpan[ImmAnyOrigin]]]()
             for j in range(len(args_copy)):
                 # Mutate the element in place — a `var arg = args_copy[j]`
                 # copy would be deep and die before the spawn, dangling
                 # the span.
-                var cs = rebind[CStringSpan[ImmutAnyOrigin]](
+                var cs = rebind[CStringSpan[ImmAnyOrigin]](
                     args_copy[j].as_c_string_span()
                 )
                 argv_ptrs.append(Optional(cs))
@@ -570,7 +582,7 @@ struct AudioPipe:
                 Pointer(to=pid),
                 self.ffmpeg_path.as_c_string_span(),
                 fa_ptr,  # file_actions
-                OptionalPointer[NoneType, ImmUntrackedOrigin](),  # attrp
+                Optional[Pointer[NoneType, ImmUntrackedOrigin]](),  # attrp
                 argv_ptrs.unsafe_ptr(),
                 _get_environ(),  # inherit the parent's environment
             )

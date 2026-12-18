@@ -104,7 +104,13 @@ def _percent_encode(s: String) -> String:
     """
     var result = String()
     for cp_slice in s.codepoint_slices():
-        var cp = ord(String(cp_slice))
+        # ord(String) raises on Mojo 1.3; each slice is exactly one
+        # codepoint by construction, so read it from the non-raising
+        # codepoints() iterator instead.
+        var cp = -1
+        for c in String(cp_slice).codepoints():
+            cp = Int(c)
+            break
         var w = cp_slice.byte_length()
         if w == 1:
             if _is_unreserved(cp):
@@ -155,6 +161,9 @@ struct PlexHeaders(ConvertibleToPython, Copyable, Movable):
     """Request headers as native Mojo state, converted to a Python dict
     only at the httpx boundary (via ConvertibleToPython)."""
 
+    # Mojo 1.3: raising conversions must declare their error type.
+    comptime ConversionToPythonErrorType = Error
+
     var _entries: Dict[String, String]
 
     def __init__(out self):
@@ -193,7 +202,7 @@ def gethostname() -> String:
                 break
             name += String(chr(Int(raw[i])))
         if name.byte_length() > 0:
-            builtins._QUIRE_HOSTNAME = PythonObject(name)
+            builtins._QUIRE_HOSTNAME = name
         return name
     except:
         return ""
@@ -272,7 +281,7 @@ def _http_get(
     var resp = httpx.get(
         url,
         headers=headers.copy().to_python_object(),
-        timeout=PythonObject(timeout),
+        timeout=timeout,
         verify=False,
     )
 
@@ -312,8 +321,8 @@ def _http_post_form(
     var resp = httpx.post(
         url,
         headers=headers.copy().to_python_object(),
-        content=PythonObject(encoded),
-        timeout=PythonObject(timeout),
+        content=encoded,
+        timeout=timeout,
         verify=False,
     )
 
@@ -858,9 +867,8 @@ def _search_by_author(
             var author = _vstr(m, "parentTitle")
             var title_lower = title.lower()
             var author_lower = author.lower()
-            if (
-                title_lower.find(query_lower) < 0
-                and author_lower.find(query_lower) < 0
+            if not (query_lower in title_lower) and not (
+                query_lower in author_lower
             ):
                 continue
             var card = _card_from_metadata(m)
@@ -1162,7 +1170,10 @@ def get_playback_decision(
                 if stream_url.byte_length() > 0 and not stream_url.startswith(
                     "http"
                 ):
-                    stream_url = server_url + stream_url
+                    # 1.3 bans assigning from an expression that reads the
+                    # same string — build, then move.
+                    var absolute = server_url + stream_url
+                    stream_url = absolute^
                 part_decision = _vstr(selected_part, "decision")
 
     is_direct = is_direct or part_decision == "directplay"
@@ -1421,7 +1432,7 @@ def download_track(
 
     var url = server_url + track_path
     var separator = "&"
-    if url.find("?") < 0:
+    if not ("?" in url):
         separator = "?"
     url = "{}{}X-Plex-Token={}".format(url, separator, token)
 
@@ -1493,14 +1504,11 @@ def _ext_from_content_type(content_type: String, url: String) raises -> String:
     # is a known audio one (e.g. .../file.mka streamed as octet-stream).
     var known = audio_cache_extensions()
     var url_lower = url.strip().lower()
-    var dot = url_lower.rfind(".")
-    if dot >= 0:
+    if case .some(dot) = url_lower.rfind("."):
         for i in range(len(known)):
             var ext = String(".") + known[i]
             var tail = url_lower[byte=dot:]
-            if tail.byte_length() >= ext.byte_length() and tail.startswith(
-                ext
-            ):
+            if tail.byte_length() >= ext.byte_length() and tail.startswith(ext):
                 return ext
 
     # ffmpeg sniffs the container regardless of extension; the mp3 name is

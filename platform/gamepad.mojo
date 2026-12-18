@@ -23,15 +23,16 @@ from std.ffi import (
     external_call,
 )
 from std.memory import stack_allocation, alloc, Layout, dealloc, ThinAllocation
-from std.memory.unsafe_pointer import Pointer
+from std.memory.pointer import Pointer
 from std.collections import List, Optional
 from std.pathlib import Path
 from std.os import path
 
+from std.io import RawFileDescriptor
+from std.collections import MutSpan
+from std.sys._libc import close as libc_close
 from functions.mutex import Mutex
 from platform.ffi import (
-    c_read,
-    c_close,
     pthread_create,
     pthread_join,
     c_null,
@@ -241,9 +242,20 @@ def pad_reader_entry(
         unsafe_from_address=Int(arg)
     )
     var ev = stack_allocation[1, JoystickEvent]()
-    var ev_bytes = rebind[Pointer[NoneType, MutUntrackedOrigin]](ev)
+    # std.io's read_bytes (the c_read replacement) raises on any failed
+    # read; treat a raise as a short read and retry — the same silent
+    # spin the raw read had (the loop exits via the running flag).
+    var reader_fd = RawFileDescriptor(sh[unsafe_offset=0].fd)
+    var ev_buf = MutSpan[Byte, MutUntrackedOrigin](
+        unsafe_ptr=rebind[Pointer[Byte, MutUntrackedOrigin]](ev),
+        length=Int(JS_EVENT_BYTES),
+    )
     while sh[unsafe_offset=0].running == 1:
-        var got = c_read(sh[unsafe_offset=0].fd, ev_bytes, JS_EVENT_BYTES)
+        var got = -1
+        try:
+            got = reader_fd.read_bytes(ev_buf)
+        except:
+            pass
         if got < Int(JS_EVENT_BYTES):
             continue
 
@@ -493,7 +505,7 @@ struct Gamepad(Copyable, Deinitable, Movable):
         # storage inside it. The js axis map (stick/hat event numbers) is
         # resolved once here; the reader thread only reads it.
         var axes = _resolve_js_axes(Int32(fd))
-        var sh_ptr = alloc(Layout[PadShared](count=1)).unsafe_leak()
+        var sh_ptr = alloc(Layout[PadShared](length=1)).unsafe_leak()
         sh_ptr.unsafe_write(PadShared(Int32(fd), axes^))
 
         self.shared = Optional[Pointer[PadShared, MutUntrackedOrigin]](sh_ptr)
@@ -513,10 +525,10 @@ struct Gamepad(Copyable, Deinitable, Movable):
             sh_ptr[unsafe_offset=0].state.close()
             dealloc(
                 ThinAllocation(unsafe_owned_ptr=sh_ptr).unsafe_with_layout(
-                    Layout[PadShared](count=1)
+                    Layout[PadShared](length=1)
                 )
             )
-            c_close(fd)
+            _ = libc_close(fd)
             # Reset the stored fd: the socket is closed, and a half-open
             # Gamepad must not report a stale descriptor (parity with
             # close()).
@@ -539,10 +551,10 @@ struct Gamepad(Copyable, Deinitable, Movable):
         sh_mem[unsafe_offset=0].state.close()
         dealloc(
             ThinAllocation(unsafe_owned_ptr=sh_mem).unsafe_with_layout(
-                Layout[PadShared](count=1)
+                Layout[PadShared](length=1)
             )
         )
-        c_close(self.fd)
+        _ = libc_close(self.fd)
         self.fd = -1
         self.tid = 0
         self.running = False
@@ -635,16 +647,16 @@ def _find_pad_event_node() raises -> String:
             var blocks = text.split("\n\n")
             for i in range(len(blocks)):
                 var blk = blocks[i]
-                if blk.find(GAMEPAD_NAME) >= 0:
+                if GAMEPAD_NAME in blk:
                     # find the "H: Handlers=... js0 ..." line in this block
                     var lines = blk.split("\n")
                     for j in range(len(lines)):
                         var ln = lines[j]
-                        if ln.find("H: Handlers=") >= 0:
+                        if "H: Handlers=" in ln:
                             var words = ln.split(" ")
                             for k in range(len(words)):
                                 var w = words[k]
-                                if w.find("js") == 0 and w.byte_length() > 2:
+                                if w.startswith("js") and w.byte_length() > 2:
                                     return String("/dev/input/") + w
     except e:
         pass

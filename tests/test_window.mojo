@@ -3,11 +3,12 @@
 #   -> create surface -> xdg surface -> toplevel -> wait configure -> ack
 #   -> memfd + wl_shm pool -> ARGB8888 gradient buffer -> attach/damage/commit
 #   -> dispatch loop (answers xdg ping) until closed by compositor.
+from std.sys._libc import close as libc_close
+
 from platform.ffi import (
     c_mmap,
     c_memfd_create,
     c_munmap,
-    c_close,
     c_ftruncate,
     PROT_READ,
     PROT_WRITE,
@@ -230,7 +231,7 @@ def main() raises:
     wl_surface_attach(surface, buffer, 0, 0)
     wl_surface_damage(surface, 0, 0, WIDTH, HEIGHT)
     wl_surface_commit(surface)
-    c_close(fd)
+    _ = libc_close(fd)
     print("first frame committed — window should be visible now")
 
     # --- event loop: respond to pings, detect close ---

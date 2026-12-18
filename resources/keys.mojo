@@ -435,3 +435,146 @@ def key_combo(spec: String) -> List[Int]:
             return List[Int]()  # Unknown key — reject entire combo
         codes.append(code)
     return codes^
+
+
+def evdev_to_glfw(code: Int) -> Int32:
+    """Translate evdev key codes (what the kernel keyboard driver emits;
+    the wayland shim already strips the +8 xkb offset) to the GLFW
+    keycode space this module's KEY_* constants live in. Unmapped codes
+    pass through so unknown keys still arrive.
+
+    Reference: linux/input-event-codes.h — the navigation cluster is
+    102 HOME, 103 UP, 104 PAGEUP, 105 LEFT, 106 RIGHT, 107 END,
+    108 DOWN, 109 PAGEDOWN, 110 INSERT, 111 DELETE. (An earlier version
+    of this table lived in platform/window.mojo with UP/LEFT/DOWN
+    assigned to 103/104/105 — evdev 104 is PAGEUP and evdev DOWN is
+    108, which fell through unmapped, so the Down key never reached the
+    nav engine.)"""
+    if code == 1:
+        return KEY_ESCAPE
+    # Digits row: evdev 2..10 = keys 1..9; evdev 11 = 0.
+    if code >= 2 and code <= 10:
+        return Int32(KEY_ONE + (code - 2))
+    if code == 11:
+        return KEY_ZERO
+    if code == 12:
+        return KEY_MINUS
+    if code == 13:
+        return KEY_EQUAL
+    if code == 14:
+        return KEY_BACKSPACE
+    if code == 15:
+        return KEY_TAB
+    if code == 28:
+        return KEY_ENTER
+    if code == 29:
+        return KEY_LEFT_CONTROL
+    if code == 41:
+        return KEY_GRAVE
+    if code == 42:
+        return KEY_LEFT_SHIFT
+    # QWERTY row: q w e r t y u i o p -> evdev 16..25 (GLFW letter codes
+    # do NOT run sequentially in evdev order — explicit per-key).
+    if code == 16:
+        return KEY_Q
+    if code == 17:
+        return KEY_W
+    if code == 18:
+        return KEY_E
+    if code == 19:
+        return KEY_R
+    if code == 20:
+        return KEY_T
+    if code == 21:
+        return KEY_Y
+    if code == 22:
+        return KEY_U
+    if code == 23:
+        return KEY_I
+    if code == 24:
+        return KEY_O
+    if code == 25:
+        return KEY_P
+    # Brackets etc: [ 26, ] 27, backslash 43.
+    if code == 26:
+        return KEY_LEFT_BRACKET
+    if code == 27:
+        return KEY_RIGHT_BRACKET
+    if code == 43:
+        return KEY_BACKSLASH
+    # HOME row: a s d f g h j k l -> evdev 30..38 (explicit per-key).
+    if code == 30:
+        return KEY_A
+    if code == 31:
+        return KEY_S
+    if code == 32:
+        return KEY_D
+    if code == 33:
+        return KEY_F
+    if code == 34:
+        return KEY_G
+    if code == 35:
+        return KEY_H
+    if code == 36:
+        return KEY_J
+    if code == 37:
+        return KEY_K
+    if code == 38:
+        return KEY_L
+    if code == 39:
+        return KEY_SEMICOLON
+    if code == 40:
+        return KEY_APOSTROPHE
+    # BOTTOM row: z x c v b n m -> evdev 44..50 (explicit per-key).
+    if code == 44:
+        return KEY_Z
+    if code == 45:
+        return KEY_X
+    if code == 46:
+        return KEY_C
+    if code == 47:
+        return KEY_V
+    if code == 48:
+        return KEY_B
+    if code == 49:
+        return KEY_N
+    if code == 50:
+        return KEY_M
+    if code == 51:
+        return KEY_COMMA
+    if code == 52:
+        return KEY_PERIOD
+    if code == 53:
+        return KEY_SLASH
+    if code == 54:
+        return KEY_RIGHT_SHIFT
+    if code == 56:
+        return KEY_LEFT_ALT
+    if code == 57:
+        return KEY_SPACE
+    if code == 97:
+        return KEY_RIGHT_CONTROL
+    if code == 100:
+        return KEY_RIGHT_ALT
+    # Navigation cluster (evdev 102..111, in keycode order).
+    if code == 102:
+        return KEY_HOME
+    if code == 103:
+        return KEY_UP
+    if code == 104:
+        return KEY_PAGE_UP
+    if code == 105:
+        return KEY_LEFT
+    if code == 106:
+        return KEY_RIGHT
+    if code == 107:
+        return KEY_END
+    if code == 108:
+        return KEY_DOWN
+    if code == 109:
+        return KEY_PAGE_DOWN
+    if code == 110:
+        return KEY_INSERT
+    if code == 111:
+        return KEY_DELETE
+    return Int32(code)

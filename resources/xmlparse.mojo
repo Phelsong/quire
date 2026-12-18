@@ -70,7 +70,12 @@ struct _Cursor:
             return -1
         var at = self.src[byte=self.pos]
         self.pos += at.byte_length()
-        return ord(String(at))
+        # ord(String) raises on Mojo 1.3; the slice is exactly one
+        # codepoint by construction, so take it from the non-raising
+        # codepoints() iterator instead.
+        for cp in at.codepoints():
+            return Int(cp)
+        return -1
 
     def unread(mut self, cp: Int):
         self.pushback = cp

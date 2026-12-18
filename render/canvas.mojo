@@ -18,7 +18,7 @@
 # word with one SIMD store per 16 pixels instead of a per-pixel store loop.
 
 from std.math import sqrt
-from std.memory.unsafe_pointer import Pointer
+from std.memory.pointer import Pointer
 
 from resources.color import Color
 

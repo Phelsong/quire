@@ -228,9 +228,12 @@ def downloaded_rating_keys(audio_dir: String) -> List[String]:
     var extensions = audio_cache_extensions()
     for i in range(len(names)):
         var name = String(names[i])
-        var dot = name.rfind(".")
-        if dot <= 0:
-            continue  # no extension (or dotfile)
+        # rfind() returns Optional[Int] since Mojo 1.3 — bind with a guard
+        # so the offset stays in scope for the slice below.
+        guard case .some(dot) = name.rfind(".") else:
+            continue  # no extension
+        guard dot > 0 else:
+            continue  # dotfile
 
         for e in range(len(extensions)):
             if name.endswith("." + extensions[e]):
@@ -296,9 +299,9 @@ def matches_saved_query(meta: SavedBookMetadata, query: String) -> Bool:
     var query_lower = query.lower()
     if query_lower.byte_length() == 0:
         return False
-    if meta.title.lower().find(query_lower) >= 0:
+    if query_lower in meta.title.lower():
         return True
-    return meta.author.lower().find(query_lower) >= 0
+    return query_lower in meta.author.lower()
 
 
 def search_saved_books(query: String) -> List[PlexBookCard]:

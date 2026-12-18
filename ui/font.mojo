@@ -61,7 +61,7 @@ struct FontSet(Copyable, Movable):
         """Lazily allocate the empty-atlas block on first use."""
         if not self.slots:
             self.slots = alloc(
-                Layout[TextAtlas](count=FONT_SIZE_COUNT)
+                Layout[TextAtlas](length=FONT_SIZE_COUNT)
             ).unsafe_leak()
             for i in range(FONT_SIZE_COUNT):
                 self.slots.value().unsafe_offset(i).unsafe_write(TextAtlas())
@@ -144,12 +144,12 @@ struct FontSet(Copyable, Movable):
         for i in range(FONT_SIZE_COUNT):
             self.slots.value()[unsafe_offset=i].close()
         # Matched free: the block was allocated as
-        # Layout[TextAtlas](count=FONT_SIZE_COUNT); dealloc with the same
+        # Layout[TextAtlas](length=FONT_SIZE_COUNT); dealloc with the same
         # Layout keeps sizing exact (no unsafe_free bookkeeping).
         dealloc(
             ThinAllocation(
                 unsafe_owned_ptr=self.slots.value()
-            ).unsafe_with_layout(Layout[TextAtlas](count=FONT_SIZE_COUNT))
+            ).unsafe_with_layout(Layout[TextAtlas](length=FONT_SIZE_COUNT))
         )
         self.slots = Optional[Pointer[TextAtlas, MutUntrackedOrigin]]()
         self.load_ok = False

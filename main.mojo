@@ -2,7 +2,7 @@ from std.time import perf_counter
 from std.memory import alloc, Layout, stack_allocation
 from std.ffi import external_call
 from std.logger import Logger, Level
-from std.memory.unsafe_pointer import Pointer
+from std.memory.pointer import Pointer
 
 from platform.window import Window, WindowInput
 from platform.gamepad import Gamepad
@@ -82,7 +82,7 @@ def main() raises:
     ascii.init()
 
     var dpi_for_bake = 1.0  # wl_shm buffer is physical px; scale == 1 for now
-    var fonts_box = alloc(Layout[FontSet](count=1)).unsafe_leak()
+    var fonts_box = alloc(Layout[FontSet](length=1)).unsafe_leak()
     fonts_box.unsafe_write(FontSet())
     logger.info("fonts load...")
     fonts_box[unsafe_offset=0].load(
@@ -207,13 +207,13 @@ def main() raises:
 
     var prev_time = perf_counter()
 
-    var canvas_box = alloc(Layout[Canvas](count=1)).unsafe_leak()
+    var canvas_box = alloc(Layout[Canvas](length=1)).unsafe_leak()
     canvas_box.unsafe_write(
         Canvas(
             win.pixels(), win.frame.width, win.frame.height, win.frame.stride
         )
     )
-    var state_box = alloc(Layout[WindowInput](count=1)).unsafe_leak()
+    var state_box = alloc(Layout[WindowInput](length=1)).unsafe_leak()
     state_box.unsafe_write(win.input.copy())
 
     # If the user has no pad, open() returns False and the UI treats gamepad binds
@@ -222,11 +222,11 @@ def main() raises:
     var pad_ok = pad.open()
     if not pad_ok:
         logger.info("gamepad: no pad found (gamepad binds inert)")
-    var pad_box = alloc(Layout[Gamepad](count=1)).unsafe_leak()
+    var pad_box = alloc(Layout[Gamepad](length=1)).unsafe_leak()
     pad_box.unsafe_write(pad^)
 
     # Spatial navigation
-    var nav_box = alloc(Layout[NavState](count=1)).unsafe_leak()
+    var nav_box = alloc(Layout[NavState](length=1)).unsafe_leak()
     nav_box.unsafe_write(NavState())
 
     # Main loop — poll libinput + Wayland events, dispatch, render to the
@@ -284,7 +284,7 @@ def main() raises:
                 if dl_idx >= 0 and dl_idx < len(library.books):
                     var dl_book = library.books[dl_idx]
                     try:
-                        var dl_detail = get_book_detail(
+                        var _ = get_book_detail(
                             app_state.server_url,
                             app_state.server_token,
                             dl_book.rating_key,

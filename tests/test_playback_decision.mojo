@@ -36,7 +36,7 @@ def main() raises:
     # Token-annotate like the player does, then decode with AudioPipe.
     var url = decision.stream_url
     var sep = "?"
-    if url.find("?") >= 0:
+    if "?" in url:
         sep = "&"
     var full_url = url + sep + "X-Plex-Token=" + cfg.server_token
 

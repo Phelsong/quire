@@ -10,10 +10,11 @@ Run with: pixi run test  (mojo test_mutex.mojo)
 from std.testing import assert_equal, assert_true, assert_false
 from std.memory import stack_allocation
 from std.ffi import c_ulong, external_call
-from std.memory.unsafe_pointer import Pointer
+from std.memory.pointer import Pointer
 
 from functions.mutex import Mutex
 from platform.ffi import pthread_create, pthread_join, Box
+from platform.ffi import c_null
 
 
 def _thread_owner() -> Int:
@@ -23,8 +24,9 @@ def _thread_owner() -> Int:
 
 
 def _null() -> Pointer[NoneType, MutUntrackedOrigin]:
-    var zero = 0
-    return Pointer[NoneType, MutUntrackedOrigin](unsafe_from_address=zero)
+    # Mojo 1.3 aborts Pointer(unsafe_from_address=0) — take the NULL
+    # from the C boundary like platform.ffi.c_null does.
+    return c_null[NoneType]()
 
 
 struct Counter(Copyable, Movable):

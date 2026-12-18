@@ -127,8 +127,8 @@ def uuid4() -> String:
     Sets version 4 and the RFC-4122 variant, format 8-4-4-4-12.
     """
     seed(perf_counter_ns())
-    var lo = random_ui64(0, UInt64.MAX)
-    var hi = random_ui64(0, UInt64.MAX)
+    var lo = random_ui64(0, UInt64.max)
+    var hi = random_ui64(0, UInt64.max)
     # 16 bytes, big-endian: bytes[6] version nibble, bytes[8] variant bits.
     var bytes = List[UInt8]()
     bytes.reserve(16)

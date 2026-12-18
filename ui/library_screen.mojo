@@ -1,7 +1,7 @@
 from resources.color import Color
 from std.collections import Dict, Optional
 from std.memory import alloc, Layout, unsafe_memcpy
-from std.memory.unsafe_pointer import Pointer
+from std.memory.pointer import Pointer
 from std.os import path
 from std.pathlib import Path
 from std.time import perf_counter
@@ -498,7 +498,7 @@ struct LibraryScreen:
 
         var decoded = imdecode(image_data^)
         var n = decoded.width * decoded.height * 4
-        var layout = Layout[UInt8](count=n)
+        var layout = Layout[UInt8](length=n)
         var dst = alloc(layout).unsafe_leak()
         unsafe_memcpy(
             dest=Pointer[UInt8, MutUntrackedOrigin](

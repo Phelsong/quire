@@ -123,7 +123,7 @@ def poll_pin(pin_id: Int, client_id: String = "") raises -> AuthResult:
         var err_result = AuthResult()
         err_result.auth_token = ""
         var err_msg = String(e)
-        if err_msg.find("404") >= 0:
+        if "404" in err_msg:
             err_result.expired = True
             err_result.error = "PIN expired"
         else:
@@ -155,10 +155,7 @@ def wait_for_auth(
         if result.expired:
             return result^
 
-        if (
-            result.error.byte_length() > 0
-            and result.error.find("PIN expired") >= 0
-        ):
+        if result.error.byte_length() > 0 and "PIN expired" in result.error:
             return result^
 
         sleep(poll_interval)

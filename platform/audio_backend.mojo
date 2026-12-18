@@ -12,9 +12,9 @@
 # BackendShared, which is move-constructed onto the heap in create() — the
 # writer thread reaches everything through the shared pointer.
 from std.ffi import c_int, c_size_t, c_ulong, external_call
-from std.memory import Layout, dealloc, ThinAllocation
+from std.memory import Layout, alloc, dealloc, ThinAllocation
 from std.memory import stack_allocation, unsafe_memcpy
-from std.memory.unsafe_pointer import Pointer
+from std.memory.pointer import Pointer
 from std.time import sleep
 
 from functions.mutex import Mutex
@@ -22,8 +22,6 @@ from functions.mutex import Mutex
 from platform.ffi import (
     c_null as _null,
     cstr,
-    heap_free_byte,
-    heap_malloc,
     pthread_create,
     pthread_join,
 )
@@ -251,12 +249,16 @@ struct AudioBackend(Copyable, Movable):
         var spec_value = PaSampleSpec(
             PA_SAMPLE_FLOAT32LE, SAMPLE_RATE, CHANNELS
         )
-        var spec_mem: Pointer[PaSampleSpec, MutUntrackedOrigin]
-        try:
-            spec_mem = rebind[Pointer[PaSampleSpec, MutUntrackedOrigin]](
-                heap_malloc(12)
+        # Deliberate libc malloc, inlined at its only consumer: this block
+        # must reach pa_simple_new bit-exact, and std.memory's allocator
+        # delivers blocks whose first 8 bytes are zeroed (the Box[PaSample-
+        # Spec] failure documented above). std.memory cannot replace this.
+        var spec_mem = rebind[Pointer[PaSampleSpec, MutUntrackedOrigin]](
+            external_call["malloc", Pointer[NoneType, MutUntrackedOrigin]](
+                c_size_t(12)
             )
-        except e:
+        )
+        if Int(spec_mem) == 0:
             # OOM in a 12-byte malloc: nothing to tear down yet.
             return False
         var spec_poke = rebind[Pointer[Byte, MutUntrackedOrigin]](spec_mem)
@@ -281,9 +283,9 @@ struct AudioBackend(Copyable, Movable):
         # runtime-zero address is the true C NULL here. libpulse copies the
         # sample spec during pa_simple_new, so our copy is freed on both exits.
         if Int(stream) == 0:
-            heap_free_byte(spec_poke)
+            external_call["free", NoneType](spec_poke)
             return False
-        heap_free_byte(spec_poke)
+        external_call["free", NoneType](spec_poke)
 
         # BackendShared owns the mutex; move-construct it onto the heap so
         # both threads reach it through sh_mem. HEAP-allocation is
@@ -296,8 +298,8 @@ struct AudioBackend(Copyable, Movable):
         # thread reads through sh_mem), so they are raw typed allocations
         # freed by close() with matched Layouts — a Box held here would
         # free the ring when create() returns.
-        var ring = alloc(Layout[Byte](count=RING_BYTES)).unsafe_leak()
-        var sh_mem = alloc(Layout[BackendShared](count=1)).unsafe_leak()
+        var ring = alloc(Layout[Byte](length=RING_BYTES)).unsafe_leak()
+        var sh_mem = alloc(Layout[BackendShared](length=1)).unsafe_leak()
         sh_mem.unsafe_write(BackendShared(stream, ring))
         self.shared = Optional[Pointer[BackendShared, MutUntrackedOrigin]](
             sh_mem
@@ -319,11 +321,11 @@ struct AudioBackend(Copyable, Movable):
             dealloc(
                 ThinAllocation(
                     unsafe_owned_ptr=sh_mem[unsafe_offset=0].ring
-                ).unsafe_with_layout(Layout[Byte](count=RING_BYTES))
+                ).unsafe_with_layout(Layout[Byte](length=RING_BYTES))
             )
             dealloc(
                 ThinAllocation(unsafe_owned_ptr=sh_mem).unsafe_with_layout(
-                    Layout[BackendShared](count=1)
+                    Layout[BackendShared](length=1)
                 )
             )
             self.shared = Optional[Pointer[BackendShared, MutUntrackedOrigin]]()
@@ -359,11 +361,11 @@ struct AudioBackend(Copyable, Movable):
         dealloc(
             ThinAllocation(
                 unsafe_owned_ptr=sh_mem[unsafe_offset=0].ring
-            ).unsafe_with_layout(Layout[Byte](count=RING_BYTES))
+            ).unsafe_with_layout(Layout[Byte](length=RING_BYTES))
         )
         dealloc(
             ThinAllocation(unsafe_owned_ptr=sh_mem).unsafe_with_layout(
-                Layout[BackendShared](count=1)
+                Layout[BackendShared](length=1)
             )
         )
 

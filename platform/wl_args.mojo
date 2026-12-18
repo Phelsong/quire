@@ -27,7 +27,7 @@
 from std.ffi import c_char, CStringSpan
 from std.ffi.unsafe_union import UnsafeUnion
 from std.memory import unsafe_memcpy
-from std.memory.unsafe_pointer import Pointer
+from std.memory.pointer import Pointer
 
 from wayland.core import WLArgument, WLString, _shim_string_free
 

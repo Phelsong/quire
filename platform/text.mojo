@@ -24,9 +24,10 @@
 from std.ffi import c_int, c_long, c_uint, external_call
 from std.collections import Optional
 from std.memory import stack_allocation
-from std.memory.unsafe_pointer import Pointer
+from std.memory.pointer import Pointer
 
-from platform.ffi import c_null, cstr, heap_malloc
+from platform.ffi import c_null, cstr
+from std.memory.alloc import unsafe_alloc
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +281,7 @@ struct TextAtlas(Copyable, Movable):
     def close(mut self):
         """Free the mask buffer (heap-allocated at bake)."""
         if self.mask:
-            external_call["free", NoneType](self.mask.value())
+            self.mask.value().unsafe_free()
         self.mask = Optional[Pointer[UInt8, MutUntrackedOrigin]]()
 
     def find_glyph(self, codepoint: Int32) -> Int:
@@ -455,11 +456,11 @@ struct TextEngine(Copyable, Movable):
         atlas.atlas_h = max_h
         var mask_size = total_w * max_h
         if mask_size > 0:
-            atlas.mask = Optional[Pointer[UInt8, MutUntrackedOrigin]](
-                Pointer[UInt8, MutUntrackedOrigin](
-                    unsafe_from_address=Int(heap_malloc(mask_size))
-                )
-            )
+            # std.memory's raw block allocator (aborts on OOM — the
+            # same fail-fast policy Box documents). Mojo-managed scratch:
+            # nothing external ever sees the allocation, and close()
+            # frees it with the matching Pointer.unsafe_free().
+            atlas.mask = unsafe_alloc[UInt8](mask_size)
             # zero
             for i in range(mask_size):
                 atlas.mask.value()[unsafe_offset=i] = 0
