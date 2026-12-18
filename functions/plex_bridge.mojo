@@ -104,9 +104,6 @@ def _percent_encode(s: String) -> String:
     """
     var result = String()
     for cp_slice in s.codepoint_slices():
-        # ord(String) raises on Mojo 1.3; each slice is exactly one
-        # codepoint by construction, so read it from the non-raising
-        # codepoints() iterator instead.
         var cp = -1
         for c in String(cp_slice).codepoints():
             cp = Int(c)
@@ -161,7 +158,6 @@ struct PlexHeaders(ConvertibleToPython, Copyable, Movable):
     """Request headers as native Mojo state, converted to a Python dict
     only at the httpx boundary (via ConvertibleToPython)."""
 
-    # Mojo 1.3: raising conversions must declare their error type.
     comptime ConversionToPythonErrorType = Error
 
     var _entries: Dict[String, String]
@@ -1170,8 +1166,6 @@ def get_playback_decision(
                 if stream_url.byte_length() > 0 and not stream_url.startswith(
                     "http"
                 ):
-                    # 1.3 bans assigning from an expression that reads the
-                    # same string — build, then move.
                     var absolute = server_url + stream_url
                     stream_url = absolute^
                 part_decision = _vstr(selected_part, "decision")

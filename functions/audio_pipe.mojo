@@ -167,8 +167,7 @@ def _format_seek(seek_s: Float64) -> String:
         whole += 1
         frac_ms -= 1000
     var frac_str = String(frac_ms)
-    # Zero-pad to 3 digits. Mojo 1.3 rejects assigning a String from an
-    # expression that reads that same String, so pad from the integer.
+    # Zero-pad to 3 digits.
     if frac_ms < 10:
         frac_str = "00" + String(frac_ms)
     elif frac_ms < 100:
@@ -187,7 +186,6 @@ def _format_speed(speed: Float64) -> String:
         whole += 1
         frac_micro -= 10000
     var frac_str = String(frac_micro)
-    # Same 1.3 self-read rule as _format_seek — pad from the integer.
     if frac_micro < 10:
         frac_str = "000" + String(frac_micro)
     elif frac_micro < 100:
@@ -538,7 +536,6 @@ struct AudioPipe:
         # Typed as Optional[Pointer] (not Pointer) to match the shape the
         # stdlib's own posix_spawnp wrapper declares for "posix_spawnp" —
         # mismatched ext-decl signatures abort at archive link time.
-        # (OptionalPointer, the pre-1.3 spelling, is deprecated.)
         var fa_ptr = Optional[Pointer[NoneType, MutUntrackedOrigin]](
             Pointer[NoneType, MutUntrackedOrigin](unsafe_from_address=Int(fa))
         )
@@ -604,8 +601,7 @@ struct AudioPipe:
         # shows up as read()==0 (the pipe stays open forever).
         _ = libc_close(c_int(write_fd))
 
-        # Non-blocking read end: read() returns EAGAIN instead of blocking
-        # the 60fps UI loop when ffmpeg has no data yet.
+        # Non-blocking read end: read() returns EAGAIN 
         _ = fcntl(c_int(read_fd), F_SETFL, O_NONBLOCK)
 
         self.read_fd = read_fd

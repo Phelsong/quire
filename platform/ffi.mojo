@@ -17,42 +17,36 @@ from std.ffi import (
 )
 from std.memory import Layout, alloc, dealloc, ThinAllocation
 from std.memory.pointer import Pointer
-from std.collections import Optional
 
 
 def c_null[T: AnyType]() -> Pointer[T, MutUntrackedOrigin]:
     """NULL Pointer[T] — sourced from the C boundary, not the constructor.
 
-    Mojo 1.3 aborts `Pointer(unsafe_from_address=0)` at runtime in every
-    build mode (Pointer is non-nullable by design), so the old
-    runtime-zero dodge no longer produces a null. A NULL returned BY
+    Mojo 1.3 aborts `Pointer(unsafe_from_address=0)`,
+    (Pointer is non-nullable by design), A NULL returned BY
     libc, however, is an ordinary pointer value. strchr over a probe
     string for a byte it cannot contain is a side-effect-free call
-    documented to return NULL; `strchr` is deliberately NOT declared
-    anywhere in the Mojo stdlib, so this single fixed external_call
-    signature cannot collide with std's own symbol declarations (the
+    to return NULL;
+
+    `strchr` is NOT declared anywhere in the Mojo stdlib,
+    cannot collide with std's own symbol declarations (the
     one-signature-per-symbol-per-module LLVM lowering rule).
 
-    Dereferencing the result is UB as ever: pass it to C or compare
-    `Int(p) == 0`, nothing else."""
+    pass it to C or compare `Int(p) == 0`, nothing else.
+
+    Every consumer here needs libc itself to see the null-check
+    value — pthread defaults, libpulse optionals, etc.
+
+    The sanctioned Mojo-side nullability is Optional[Pointer];
+    c_null exists because this codebase — like the mojo-wayland package
+    it mirrors — keeps raw handle fields and C-branch-on-NULL call
+    sites"""
     var probe = String("quire_c_null")
+    var cs = rebind[Pointer[Int8, MutUntrackedOrigin]](probe.as_c_string_span())
     var raw = external_call["strchr", Pointer[NoneType, MutUntrackedOrigin]](
-        cstr(probe), c_int(1)  # \x01 never occurs in the probe string
+        cs, c_int(1)  # \x01 never occurs in the probe string
     )
     return raw.unsafe_bitcast[T]()
-
-
-def cstr(mut s: String) -> Pointer[Int8, MutUntrackedOrigin]:
-    """Borrow s's buffer as a NUL-terminated char*.
-
-    Borrowed view: the pointer is valid only while `s` lives — C callees
-    must not retain it. as_c_string_span() mutates `s` in place to append
-    the NUL terminator, hence the `mut s`. Nullability is NOT modeled here:
-    for nullable char* use c_null[T]() explicitly, or Optional[CStringSpan]
-    for C functions whose return may be NULL (docs-sanctioned pattern).
-    """
-    var cs = s.as_c_string_span()
-    return rebind[Pointer[Int8, MutUntrackedOrigin]](cs)
 
 
 def pthread_create[
@@ -125,26 +119,18 @@ def c_memfd_create(name: CStringSpan, flags: UInt32) -> Int32:
     """Is memfd_create(2) — borrowed NUL-terminated name view.
 
     Borrowed, not leaked: the kernel consumes the name during the syscall
-    only, so the view only has to outlive the call (see the borrowed-vs-
-    retained ledger in platform/wl_args.mojo)."""
+    only, so the view only has to outlive the call."""
     return external_call["memfd_create", Int32](
         rebind[Pointer[Int8, MutUntrackedOrigin]](name), flags
     )
 
 
 struct Box[T: AnyType](Movable):
-    """Owning heap block of exactly `count` Ts. Sized by Layout[T] (no
-    hand-computed byte counts, no bitcasts); freed via the matched
-    ThinAllocation/Layout dealloc path when the box is dropped.
-
-    Moves transfer ownership: operating on a moved-from box aborts in the
-    Optional unwrap instead of double-freeing. NOT Copyable — copying heap
-    storage is caller policy (a shared block needs a pointer, see FontSet).
+    """Owning heap block of exactly `count` Ts.
 
     Raw storage, not value-managing: destructors of stored values do NOT
-    run at box teardown — the owner closes resources explicitly first
-    (the same contract every alloc/leak/free site in this codebase
-    follows; Mutex.close() is the canonical example). alloc() aborts on
+    run at box teardown — the owner closes resources explicitly first.
+    alloc() aborts on
     OOM, so there is no error path to thread through callers.
 
     Usage:
@@ -154,31 +140,32 @@ struct Box[T: AnyType](Movable):
         var block = Box[UInt8](count=32768)    # raw byte block
     """
 
-    var _ptr: Optional[Pointer[Self.T, MutUntrackedOrigin]]
+    var _alloc: ThinAllocation[Self.T]
     var _count: Int
 
     def __init__(out self, count: Int = 1):
-        self._ptr = Optional[Pointer[Self.T, MutUntrackedOrigin]](
-            alloc(Layout[Self.T](length=count)).unsafe_leak()
-        )
+        self._alloc = alloc(Layout[Self.T](length=count)).into_thin()
         self._count = count
 
     def __init__(out self, *, deinit move: Self):
-        self._ptr = move._ptr.take()
+        self._alloc = move._alloc^
         self._count = move._count
 
     def ptr(self) -> Pointer[Self.T, MutUntrackedOrigin]:
         """Mutable storage pointer (count elements, untracked origin).
-        Aborts if the box was moved from or already closed."""
-        return self._ptr.value()
+
+        unsafe_ptr() borrows with a tracked origin (and an immutable
+        receiver makes it immutable)
+        """
+        return (
+            self._alloc.unsafe_ptr()
+            .unsafe_mut_cast[True]()
+            .unsafe_origin_cast[MutUntrackedOrigin]()
+        )
 
     def count(self) -> Int:
         return self._count
 
     def __deinit__(deinit self):
-        if self._ptr:
-            dealloc(
-                ThinAllocation(
-                    unsafe_owned_ptr=self._ptr.value()
-                ).unsafe_with_layout(Layout[Self.T](length=self._count))
-            )
+        var count = self._count
+        dealloc(self._alloc^.unsafe_with_layout(Layout[Self.T](length=count)))

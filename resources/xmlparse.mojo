@@ -70,9 +70,6 @@ struct _Cursor:
             return -1
         var at = self.src[byte=self.pos]
         self.pos += at.byte_length()
-        # ord(String) raises on Mojo 1.3; the slice is exactly one
-        # codepoint by construction, so take it from the non-raising
-        # codepoints() iterator instead.
         for cp in at.codepoints():
             return Int(cp)
         return -1
@@ -157,19 +154,19 @@ def _decode_entity(body: String) -> String:
         if cp > 0 and cp <= 0x10FFFF and not (cp >= 0xD800 and cp <= 0xDFFF):
             return String(chr(cp))
         return "&" + body + ";"
-    if body == "amp":
-        return "&"
-    if body == "lt":
-        return "<"
-    if body == "gt":
-        return ">"
-    if body == "quot":
-        return '"'
-    if body == "apos":
-        return "'"
-    if body == "apos":
-        return "'"
-    return "&" + body + ";"
+    match body:
+        case "amp":
+            return "&"
+        case "lt":
+            return "<"
+        case "gt":
+            return ">"
+        case "quot":
+            return '"'
+        case "apos":
+            return "'"
+        case _:
+            return "&" + body + ";"
 
 
 # -------------------------

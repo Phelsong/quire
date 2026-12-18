@@ -26,7 +26,7 @@ from std.collections import Optional
 from std.memory import stack_allocation
 from std.memory.pointer import Pointer
 
-from platform.ffi import c_null, cstr
+from platform.ffi import c_null
 from std.memory.alloc import unsafe_alloc
 
 
@@ -137,7 +137,7 @@ def ft_new_face(
 ) -> Pointer[NoneType, MutUntrackedOrigin]:
     var face_ptr = stack_allocation[1, Pointer[NoneType, MutUntrackedOrigin]]()
     var rc = external_call["FT_New_Face", Int32](
-        lib, cstr(path), c_long(0), face_ptr
+        lib, path.as_c_string_span(), c_long(0), face_ptr
     )
     if rc != 0:
         return c_null[NoneType]()
@@ -456,10 +456,6 @@ struct TextEngine(Copyable, Movable):
         atlas.atlas_h = max_h
         var mask_size = total_w * max_h
         if mask_size > 0:
-            # std.memory's raw block allocator (aborts on OOM — the
-            # same fail-fast policy Box documents). Mojo-managed scratch:
-            # nothing external ever sees the allocation, and close()
-            # frees it with the matching Pointer.unsafe_free().
             atlas.mask = unsafe_alloc[UInt8](mask_size)
             # zero
             for i in range(mask_size):

@@ -111,14 +111,11 @@ comptime POLLIN = 0x001
 comptime POLL_TIMEOUT_BLOCK = -1
 
 # Frame pacing: the poll(2) timeout bounds the frame interval. 33ms ≈ 30fps —
-# dropping the rate from ~60fps because the player screen showed rendering
-# artifacts from very frequent buffer re-attach/commits (Hyprland races the
-# repaints); 30fps is plenty for a UI.
 comptime FRAME_TIMEOUT_MS = c_int(33)
 
 
 struct PollFd(Copyable, ImplicitlyCopyable, Movable):
-    """libc struct pollfd (linux x86_64: int fd; short events; short revents).
+    """Is libc struct pollfd (linux x86_64: int fd; short events; short revents).
     """
 
     var fd: Int32

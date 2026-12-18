@@ -11,7 +11,7 @@
 # functions/mutex.mojo) guards ring bookkeeping. The mutex lives inside
 # BackendShared, which is move-constructed onto the heap in create() — the
 # writer thread reaches everything through the shared pointer.
-from std.ffi import c_int, c_size_t, c_ulong, external_call
+from std.ffi import c_int, c_size_t, c_ulong, external_call, CStringSpan
 from std.memory import Layout, alloc, dealloc, ThinAllocation
 from std.memory import stack_allocation, unsafe_memcpy
 from std.memory.pointer import Pointer
@@ -21,7 +21,6 @@ from functions.mutex import Mutex
 
 from platform.ffi import (
     c_null as _null,
-    cstr,
     pthread_create,
     pthread_join,
 )
@@ -270,10 +269,10 @@ struct AudioBackend(Copyable, Movable):
             "pa_simple_new", Pointer[NoneType, MutUntrackedOrigin]
         ](
             _null[NoneType](),  # server (default)
-            cstr(app_name),
+            app_name.as_c_string_span(),
             c_int(PA_STREAM_PLAYBACK),
             _null[NoneType](),  # device (default)
-            cstr(stream_name),
+            stream_name.as_c_string_span(),
             spec_mem,
             _null[NoneType](),  # channel map (default)
             _null[NoneType](),  # buffering attrs (defaults)

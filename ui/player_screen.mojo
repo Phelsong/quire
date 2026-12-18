@@ -832,9 +832,7 @@ struct PlayerScreen:
         if self.overlay_mode != OVERLAY_CHAPTERS or len(self.chapters) == 0:
             return
 
-        var card = self._popover_rect(
-            Float64(DESIGN_W), Float64(screen_h)
-        )
+        var card = self._popover_rect(Float64(DESIGN_W), Float64(screen_h))
         var visible_height = (
             Float64(card.height) - DRAWER_TITLE_ROW - DRAWER_PAD_BOTTOM
         )
@@ -1588,7 +1586,6 @@ struct PlayerScreen:
         var rail_x = margin
         var rail_y = rail_top + (rail_bottom - rail_top - block_h) / 2.0
 
-
         # Layers → chapter drawer
         var layers_result = ui.button_at(
             ICON_LAYERS,
@@ -1799,8 +1796,7 @@ struct PlayerScreen:
         self, mut ui: UIContext, sw_design: Float64, sh_design: Float64
     ) -> Bool:
         """True if the cursor is inside the currently open overlay panel."""
-        return ui._hit(self._popover_rect(sw_design, sh_design)
-)
+        return ui._hit(self._popover_rect(sw_design, sh_design))
 
     def _popover_rect(self, sw_design: Float64, sh_design: Float64) -> Rect:
         """Geometry shared by the settings and info popovers (left-anchored)."""
@@ -2146,9 +2142,7 @@ struct PlayerScreen:
                 meta_line = meta_line + "  ·  " + meta_parts[i]
             ui.move_to(text_x, row_y)
             ui.label(
-                truncate_to_width(
-                    meta_line, text_w, Float64(ui.font_scale), 9
-                ),
+                truncate_to_width(meta_line, text_w, Float64(ui.font_scale), 9),
                 16,
                 TEXT_MUTED,
             )

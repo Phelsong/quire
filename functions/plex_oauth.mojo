@@ -17,7 +17,6 @@ from functions.plex_bridge import (
     _vitems,
     get_or_create_client_id,
 )
-from platform.ffi import cstr
 from std.collections import List
 from resources.plex_api_types import (
     OAuthPin,
