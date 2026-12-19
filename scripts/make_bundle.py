@@ -7,7 +7,9 @@ Produces:
     bin/quire.bin        the linked Mojo binary
     bin/ffmpeg, bin/ffprobe
     lib/                 recursive pixi-owned shared-lib closure (+ libpython)
-    python3.14/          Python home: lib/python3.14 = stdlib + site-packages
+    python3.x/           Python home: lib/python3.x = stdlib + site-packages
+                          (the env's ACTIVE python version — detected, never
+                          hardcoded, so a pixi lockfile bump can't desync it)
   dist/quire-linux-x86_64.tar.gz
 
 Run from the repo root (or via `pixi run dist`).
@@ -85,6 +87,29 @@ def find_lib(name: str, index: dict[str, Path]) -> Path | None:
     return index.get(name)
 
 
+def active_python() -> str:
+    """The env's active python tag."""
+    out = subprocess.run([str(ENV_BIN / "python"), "--version"],
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.exit(f"error: no python in pixi env ({ENV_BIN}): {out.stderr}")
+    # --version prints to stdout (3.4+) or stderr (older); "Python 3.15.3".
+    words = (out.stdout or out.stderr).strip().split()
+    if len(words) < 2 or "." not in words[1]:
+        sys.exit(f"error: unparseable python version: {out.stdout!r}")
+    return ".".join(words[1].split(".")[:2])
+
+
+def libpython_soname(py: str) -> str:
+    """The real libpython SONAME file for the active version (e.g.
+    'libpython3.15.so.1.0'), globbed from ENV_LIB """
+    cands = sorted(ENV_LIB.glob(f"libpython{py}.so*"))
+    real = [p for p in cands if p.is_file() and not p.is_symlink()]
+    if not real:
+        sys.exit(f"error: no libpython{py}.so* in {ENV_LIB}")
+    return real[0].name
+
+
 def copy_lib(name: str, dst_dir: Path, copied: set,
              index: dict[str, Path]) -> None:
     if name in copied:
@@ -120,9 +145,6 @@ def main() -> None:
     shutil.copy2(MAIN, APPDIR / "bin/quire.bin")
 
     # -- shared library closure ------------------------------------------------
-    # Cover quire.bin AND the bundled ffmpeg/ffprobe, or their libav* deps
-    # only resolve via the build machine's system libs (silently works on
-    # the dev box, breaks in flatpak/any sandbox).
     index = build_lib_index()
     closure: set = set()
     for entry in (MAIN, ENV_BIN / "ffmpeg", ENV_BIN / "ffprobe"):
@@ -131,11 +153,15 @@ def main() -> None:
     copied: set = set()
     for name in sorted(closure):
         copy_lib(name, APPDIR / "lib", copied, index)
-    # Mojo's Python interop dlopens libpython; pull it explicitly.
-    # It probes the unversioned "libpython3.14.so" name, so ship the
-    # symlink trio (libpython3.so -> libpython3.14.so -> .so.1.0) too.
-    copy_lib("libpython3.14.so.1.0", APPDIR / "lib", copied, index)
-    for sym in ("libpython3.14.so", "libpython3.so"):
+
+    # -- python runtime ---------------------------------------------------------
+    # resolves stdlib as <PYTHONHOME>/lib/<platlibdir>/python3.x and
+    # site processing picks up <stdlib>/site-packages — so pointing
+    # PYTHONHOME at py_dest works on any machine.
+    py = active_python()
+    soname = libpython_soname(py)
+    copy_lib(soname, APPDIR / "lib", copied, index)
+    for sym in (f"libpython{py}.so", "libpython3.so"):
         src = ENV_LIB / sym
         if src.is_symlink():
             (APPDIR / "lib" / sym).symlink_to(src.resolve().name)
@@ -148,21 +174,18 @@ def main() -> None:
         else:
             print(f"WARN: {tool} not in env bin", file=sys.stderr)
 
-    # -- python runtime ---------------------------------------------------------
-    # Layout: <pyhome>/lib/python3.14 = the env's lib/. Python getpath
-    # resolves stdlib as <PYTHONHOME>/lib/<platlibdir>/python3.14 and
-    # site processing picks up <stdlib>/site-packages — so pointing
-    # PYTHONHOME at py_dest works on any machine (see bin/quire launcher).
-    py_dest = APPDIR / "python3.14"
+    py_dest = APPDIR / f"python{py}"
     if py_dest.exists():
         shutil.rmtree(py_dest)
-    shutil.copytree(ENV_LIB.parent / "lib", py_dest / "lib", symlinks=True,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    other_py = [
+        p.name for p in ENV_LIB.glob("python3.*") if p.name != f"python{py}"
+    ]
+    shutil.copytree(ENV_LIB, py_dest / "lib", symlinks=True,
+                    ignore=shutil.ignore_patterns(
+                        "__pycache__", "*.pyc", *other_py
+                    ))
 
     # -- data assets -------------------------------------------------------------
-    # The binary loads its UI font from a relative `assets/` path (main.mojo);
-    # ship the tree and make the launcher chdir to the bundle root so the
-    # relative path resolves regardless of where the user starts it.
     assets_src = REPO / "assets"
     if assets_src.is_dir():
         shutil.copytree(assets_src, APPDIR / "assets",
@@ -178,19 +201,19 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 ROOT="$(dirname "$HERE")"
 export LD_LIBRARY_PATH="$ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-# python3.14/ is a python home (<pyhome>/lib/<platlibdir>/python3.14 = stdlib).
+# python@PY@/ is a python home (<pyhome>/lib/<platlibdir>/python@PY@ = stdlib).
 # Without PYTHONHOME, getpath falls back to the build machine's compiled-in
 # prefix (e.g. the dev .pixi env), which breaks the bundle on any other
 # machine — and inside flatpak sandboxes.
-export PYTHONHOME="$ROOT/python3.14"
-export PYTHONPATH="$ROOT/python3.14/lib/python3.14/site-packages${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONHOME="$ROOT/python@PY@"
+export PYTHONPATH="$ROOT/python@PY@/lib/python@PY@/site-packages${PYTHONPATH:+:$PYTHONPATH}"
 export CONDA_PREFIX="$ROOT"
 # Mojo's Python interop loads libpython via this exact path (no guessing).
-export MOJO_PYTHON_LIBRARY="$ROOT/lib/libpython3.14.so.1.0"
+export MOJO_PYTHON_LIBRARY="$ROOT/lib/@SONAME@"
 # The binary resolves assets/ (UI font) relative to CWD — pin it to the root.
 cd "$ROOT"
 exec "$ROOT/bin/quire.bin" "$@"
-""")
+""".replace("@PY@", py).replace("@SONAME@", soname))
     launcher.chmod(0o755)
     (APPDIR / "bin/quire.bin").chmod(0o755)
 

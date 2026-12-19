@@ -108,10 +108,6 @@ def main() -> None:
             icon_dst.write_bytes(png)
     shutil.copyfile(icon_dst, APPDIR / ".DirIcon")
 
-    # The launcher's relative-path logic needs Exec to resolve via PATH;
-    # AppImage's runtime puts the squashfs root in PATH, so `Exec=quire`
-    # inside the desktop file is enough — but the desktop file's Exec is
-    # also used by the AppImage runtime when run with --appimage-extract.
     subprocess.run(["chmod", "+x", str(APPDIR / "bin" / "quire")], check=True)
 
     # AppRun is the AppImage entry point the runtime execs after mounting.

@@ -53,12 +53,15 @@ gcc -shared -fPIC -O2 -Wall \
   -lwayland-client"""
 
 # dev
-dev = { cmd = "mojo build main.mojo -I . -Xlinker -L.pixi/lib -Xlinker -L.pixi/envs/default/lib -Xlinker -lwayland_shim -Xlinker -lwayland-client -Xlinker -lfreetype -Xlinker -lpulse-simple -Xlinker -lpulse -o .pixi/main && LD_LIBRARY_PATH=.pixi/lib:.pixi/envs/default/lib PYTHONPATH=.pixi/envs/default/lib/python3.14/site-packages .pixi/main", depends-on = [
+# PYTHONPATH comes from the env's ACTIVE python (sysconfig purelib) — a
+# lockfile bump changes the env's python minor (3.14 -> 3.15 -> ...) and a
+# hardcoded site-packages path would silently desync from it.
+dev = { cmd = "mojo build main.mojo -I . -Xlinker -L.pixi/lib -Xlinker -L.pixi/envs/default/lib -Xlinker -lwayland_shim -Xlinker -lwayland-client -Xlinker -lfreetype -Xlinker -lpulse-simple -Xlinker -lpulse -o .pixi/main && LD_LIBRARY_PATH=.pixi/lib:.pixi/envs/default/lib PYTHONPATH=$(.pixi/envs/default/bin/python -c 'import sysconfig; print(sysconfig.get_paths()[\"purelib\"])') .pixi/main", depends-on = [
   "shim",
 ] }
 format = "mojo format . -q"
 # dist
-app = "LD_LIBRARY_PATH=.pixi/lib:.pixi/envs/default/lib PYTHONPATH=.pixi/envs/default/lib/python3.14/site-packages .pixi/main"
+app = "LD_LIBRARY_PATH=.pixi/lib:.pixi/envs/default/lib PYTHONPATH=$(.pixi/envs/default/bin/python -c 'import sysconfig; print(sysconfig.get_paths()[\"purelib\"])') .pixi/main"
 build = { cmd = "mojo build main.mojo -I . -Xlinker -L.pixi/lib -Xlinker -L.pixi/envs/default/lib -Xlinker -lwayland_shim -Xlinker -lwayland-client -Xlinker -lfreetype -Xlinker -lpulse-simple -Xlinker -lpulse -o .pixi/main", depends-on = [
   "shim",
 ] }

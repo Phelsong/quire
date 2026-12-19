@@ -47,8 +47,6 @@ SDK = os.environ.get("QUIRE_FLATPAK_SDK", "org.freedesktop.Sdk")
 BRANCH = os.environ.get("QUIRE_FLATPAK_BRANCH", "26.08")
 ARCH = os.environ.get("QUIRE_FLATPAK_ARCH", "x86_64")
 
-# Wayland-only window; audio via PulseAudio (libpulse-simple); network for
-# the Plex server; config/sidecars live in ~/.config/quire on the host.
 PERMS = [
     "--command", CMD,
     "--share=network",
@@ -62,7 +60,6 @@ PERMS = [
 ]
 
 ICON_SIZES = (16, 32, 48, 64, 128, 256, 512)
-# Preferred source first: the project logo, then any other repo PNG.
 ICON_SOURCES = (
     REPO / "assets" / "quire-logo-background.png",
     *sorted((REPO / "resources").glob("*.png")),
@@ -164,10 +161,7 @@ def main() -> None:
     # BUILD_DIR/files is what build-export publishes as /app.
     flatpak("build-init", BUILD.name, CID, SDK, RUNTIME, BRANCH)
 
-    # dist/quire becomes /app: bin/, lib/, python3.14/, assets/, ...
-    # symlinks=True: copy SONAME symlinks as-is — with default (follow)
-    # semantics a symlink could be visited before its target file and be
-    # silently dropped as "dangling".
+    # dist/quire becomes /app: bin/, lib/, python3.x/ 
     shutil.copytree(APPDIR, BUILD / "files", symlinks=True,
                     dirs_exist_ok=True)
 
