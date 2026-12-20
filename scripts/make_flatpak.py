@@ -27,6 +27,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -107,16 +108,16 @@ def placeholder_icon(size: int) -> bytes:
     )
 
 
-def downscale_icon(src: pathlib.Path) -> pathlib.Path:
+def downscale_icon(src: pathlib.Path, work_dir: pathlib.Path) -> pathlib.Path:
     """Return a square 512x512 RGBA copy of `src` (fit + transparent pad).
 
     flatpak build-export rejects icons larger than 512x512.
     """
     ffmpeg = shutil.which("ffmpeg") or (REPO / ".pixi/envs/default/bin/ffmpeg")
     if not ffmpeg:
-        fail(f"{src.name} exceeds 512x512 and ffprobe/ffmpeg not available "
+        fail(f"{src.name} exceeds 512x512 and ffmpeg not available "
              "to downscale")
-    out = pathlib.Path("/tmp/opencode") / f"{src.stem}-512.png"
+    out = work_dir / f"{src.stem}-512.png"
     subprocess.run(
         [str(ffmpeg), "-y", "-loglevel", "error", "-i", str(src), "-frames:v",
          "1", "-vf",
@@ -131,21 +132,18 @@ def downscale_icon(src: pathlib.Path) -> pathlib.Path:
 def install_icon(app: pathlib.Path) -> None:
     """Place the icon under hicolor at its (nearest standard) size."""
     src = next((p for p in ICON_SOURCES if p.is_file()), None)
-    if src is not None:
-        w, h = png_size(src)
-        if max(w, h) > 512:
-            src = downscale_icon(src)
-            w, h = png_size(src)
-    else:
-        src, w, h = None, 128, 128
-    size = min(ICON_SIZES, key=lambda s: abs(s - max(w, h)))
-    icon_dir = app / "share" / "icons" / "hicolor" / f"{size}x{size}" / "apps"
-    icon_dir.mkdir(parents=True, exist_ok=True)
-    dst = icon_dir / f"{CID}.png"
-    if src is not None:
-        shutil.copyfile(src, dst)
-    else:
-        dst.write_bytes(placeholder_icon(size))
+    with tempfile.TemporaryDirectory(prefix="quire-flatpak-") as tmp:
+        if src is not None and max(png_size(src)) > 512:
+            src = downscale_icon(src, pathlib.Path(tmp))
+        size = (min(ICON_SIZES, key=lambda s: abs(s - max(png_size(src))))
+                if src is not None else 128)
+        icon_dir = app / "share" / "icons" / "hicolor" / f"{size}x{size}" / "apps"
+        icon_dir.mkdir(parents=True, exist_ok=True)
+        dst = icon_dir / f"{CID}.png"
+        if src is not None:
+            shutil.copyfile(src, dst)
+        else:
+            dst.write_bytes(placeholder_icon(size))
 
 
 def main() -> None:
